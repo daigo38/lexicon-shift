@@ -1,0 +1,26 @@
+{
+  "name": "github-japanese-lexicon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun run --parallel dev:api dev:web",
+    "dev:api": "bun --hot src/server.ts",
+    "dev:web": "vite --host 127.0.0.1",
+    "start": "bun run build && bun run src/server.ts",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test && uv run python -m unittest discover -s tests -v",
+    "collect": "uv run python worker/collector.py",
+    "collect:direct": "uv run python worker/direct_collector.py",
+    "analyze:demo": "uv run python worker/analyzer.py"
+  },
+  "dependencies": {
+    "hono": "latest"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "latest",
+    "vite": "latest"
+  }
+}

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="GitHub上の日本語Markdownから、よく使われる語彙と用例を分析します。" />
+    <title>GitHub 日本語語彙地図</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="masthead">
+        <div class="brand-lockup">
+          <div class="brand-mark" aria-hidden="true"><span>語</span></div>
+          <div>
+            <p class="eyebrow">GitHub Japanese Lexicon</p>
+            <h1>日本語語彙地図</h1>
+          </div>
+        </div>
+        <div class="scope-note">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>2025年以降に変更された公開Markdown</span>
+        </div>
+      </header>
+
+      <main>
+        <section class="summary-band" aria-labelledby="summary-title">
+          <div class="summary-copy">
+            <p class="section-kicker">Corpus</p>
+            <h2 id="summary-title">どこで使われているかを基準に読む</h2>
+            <p>一つの巨大リポジトリに偏らないよう、標準順位はリポジトリ出現数です。</p>
+          </div>
+          <dl class="metrics" id="metrics" aria-live="polite">
+            <div><dt>リポジトリ</dt><dd>—</dd></div>
+            <div><dt>文書</dt><dd>—</dd></div>
+            <div><dt>語彙</dt><dd>—</dd></div>
+            <div><dt>出現</dt><dd>—</dd></div>
+          </dl>
+        </section>
+
+        <section class="workbench" aria-label="語彙ランキング">
+          <div class="toolbar">
+            <label class="search-field">
+              <span class="visually-hidden">語彙を検索</span>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m21 21-4.3-4.3m2.3-5.2A7.5 7.5 0 1 1 4 11.5a7.5 7.5 0 0 1 15 0Z"/></svg>
+              <input id="term-search" type="search" autocomplete="off" placeholder="語彙を検索" />
+              <kbd>⌘ K</kbd>
+            </label>
+            <div class="segmented" id="sort-controls" aria-label="並び順">
+              <button type="button" data-sort="repositories" class="active">リポジトリ数</button>
+              <button type="button" data-sort="documents">文書数</button>
+              <button type="button" data-sort="occurrences">出現回数</button>
+            </div>
+          </div>
+
+          <div class="filter-line">
+            <span class="filter-label">品詞</span>
+            <div class="chip-group" id="pos-controls">
+              <button type="button" data-pos="" class="active">すべて</button>
+              <button type="button" data-pos="名詞">名詞</button>
+              <button type="button" data-pos="動詞">動詞</button>
+              <button type="button" data-pos="形容詞">形容詞</button>
+              <button type="button" data-pos="副詞">副詞</button>
+            </div>
+            <p id="result-count" class="result-count">読み込み中</p>
+          </div>
+
+          <div class="ranking-head" aria-hidden="true">
+            <span>順位・語彙</span><span>品詞</span><span>出現</span><span>文書</span><span>リポジトリ</span>
+          </div>
+          <div id="ranking" class="ranking" aria-live="polite"></div>
+        </section>
+
+        <section class="collector" aria-labelledby="collector-title">
+          <div class="collector-intro">
+            <p class="section-kicker">Collector</p>
+            <h2 id="collector-title">コーパスを増やす</h2>
+            <p>日本語を含むMarkdownを直接探し、2025年以降に変更された代表文書をリポジトリごとに解析します。</p>
+          </div>
+          <form id="collect-form" class="collector-form">
+            <div class="collector-row">
+              <label>
+                <span>目標リポジトリ数</span>
+                <input id="collect-limit" name="maxRepos" type="number" value="10000" min="1" max="10000" />
+              </label>
+              <label>
+                <span>変更日</span>
+                <input id="collect-since" name="since" inputmode="numeric" value="2025-01-01" pattern="\d{4}-\d{2}-\d{2}" />
+              </label>
+              <button id="collect-button" class="primary-button" type="submit">
+                <span>収集を開始</span><span aria-hidden="true">↗</span>
+              </button>
+            </div>
+            <p id="collector-status" class="collector-status">cloneせず、該当Markdownだけを取得します。途中経過は保存されます。</p>
+          </form>
+        </section>
+      </main>
+
+      <footer>
+        <span>Sudachi B · 内容語のみ · コードブロック除外</span>
+        <span>公開リポジトリの現行版を集計</span>
+      </footer>
+    </div>
+
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+    <aside id="term-drawer" class="term-drawer" aria-labelledby="drawer-title" aria-hidden="true">
+      <button id="drawer-close" class="drawer-close" type="button" aria-label="詳細を閉じる">×</button>
+      <div id="drawer-content"></div>
+    </aside>
+
+    <script type="module" src="/frontend/main.ts"></script>
+  </body>
+</html>

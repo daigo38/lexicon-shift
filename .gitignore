@@ -1,0 +1,10 @@
+node_modules/
+dist/
+logs/
+data/*.sqlite*
+.cache/
+.playwright-cli/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
