@@ -1,11 +1,37 @@
 import "./styles.css";
 
 type Summary = {
-  totals: { repositories: number; documents: number; terms: number; occurrences: number };
+  totals: {
+    repositories: number;
+    documents: number;
+    terms: number;
+    occurrences: number;
+  };
   analyses: {
-    phrases: { documents: number; candidates: number; stored: number; occurrences: number };
-    ginza: { documents: number; candidates: number; stored: number; occurrences: number };
-    differences: { oldDocuments: number; newDocuments: number; increased: number; decreased: number };
+    phrases: {
+      documents: number;
+      candidates: number;
+      stored: number;
+      occurrences: number;
+    };
+    ginza: {
+      documents: number;
+      candidates: number;
+      stored: number;
+      occurrences: number;
+    };
+    differences: {
+      oldDocuments: number;
+      newDocuments: number;
+      increased: number;
+      decreased: number;
+    };
+    ginzaDifferences: {
+      oldDocuments: number;
+      newDocuments: number;
+      increased: number;
+      decreased: number;
+    };
   };
   lastRun: Run | null;
   job: Job;
@@ -23,9 +49,31 @@ type Run = {
   error?: string;
 };
 
-type Job = { running: boolean; startedAt?: string; query?: string; maxRepos?: number; exitCode?: number; error?: string };
-type Term = { termKey: string; display: string; pos: string; occurrences: number; documents: number; repositories: number };
-type Phrase = { id: number; phraseKey: string; display: string; tokenCount: number; occurrences: number; documents: number; repositories: number };
+type Job = {
+  running: boolean;
+  startedAt?: string;
+  query?: string;
+  maxRepos?: number;
+  exitCode?: number;
+  error?: string;
+};
+type Term = {
+  termKey: string;
+  display: string;
+  pos: string;
+  occurrences: number;
+  documents: number;
+  repositories: number;
+};
+type Phrase = {
+  id: number;
+  phraseKey: string;
+  display: string;
+  tokenCount: number;
+  occurrences: number;
+  documents: number;
+  repositories: number;
+};
 type PhraseDifference = {
   rank: number;
   display: string;
@@ -69,57 +117,72 @@ type RankingUnit = Exclude<RankingMode, "differences">;
 type RankingView = "ranking" | "differences";
 type RankingSort = "repositories" | "documents" | "occurrences";
 type DifferenceDirection = "increased" | "decreased";
+type DifferenceUnit = "phrases" | "ginza";
 const state = {
-  view: "ranking" as RankingView,
+  view: "differences" as RankingView,
   unit: "terms" as RankingUnit,
   sort: "occurrences" as RankingSort,
   pos: "",
   query: "",
   direction: "increased" as DifferenceDirection,
+  differenceUnit: "phrases" as DifferenceUnit,
   differenceOffset: 0,
 };
 
 const metrics = document.querySelector<HTMLDListElement>("#metrics")!;
 const ranking = document.querySelector<HTMLDivElement>("#ranking")!;
-const resultCount = document.querySelector<HTMLParagraphElement>("#result-count")!;
+const resultCount =
+  document.querySelector<HTMLParagraphElement>("#result-count")!;
 const searchInput = document.querySelector<HTMLInputElement>("#term-search")!;
 const viewControls = document.querySelector<HTMLDivElement>("#view-controls")!;
 const unitControls = document.querySelector<HTMLDivElement>("#unit-controls")!;
-const unitControlBlock = document.querySelector<HTMLDivElement>("#unit-control-block")!;
+const unitControlBlock = document.querySelector<HTMLDivElement>(
+  "#unit-control-block",
+)!;
 const sortMenu = document.querySelector<HTMLDetailsElement>("#sort-menu")!;
 const sortControls = document.querySelector<HTMLDivElement>("#sort-controls")!;
 const sortLabel = document.querySelector<HTMLElement>("#sort-label")!;
 const posControls = document.querySelector<HTMLDivElement>("#pos-controls")!;
-const differenceControls = document.querySelector<HTMLDivElement>("#difference-controls")!;
+const differenceControls = document.querySelector<HTMLDivElement>(
+  "#difference-controls",
+)!;
+const differenceUnitControls = document.querySelector<HTMLDivElement>(
+  "#difference-unit-controls",
+)!;
+const differenceUnitControlBlock = document.querySelector<HTMLDivElement>(
+  "#difference-unit-control-block",
+)!;
 const posFilter = document.querySelector<HTMLDivElement>("#pos-filter")!;
-const differenceFilter = document.querySelector<HTMLDivElement>("#difference-filter")!;
-const methodNote = document.querySelector<HTMLParagraphElement>("#method-note")!;
-const pathPurpose = document.querySelector<HTMLSpanElement>("#path-purpose")!;
-const pathUnit = document.querySelector<HTMLSpanElement>("#path-unit")!;
-const pathMetric = document.querySelector<HTMLSpanElement>("#path-metric")!;
+const differenceFilter =
+  document.querySelector<HTMLDivElement>("#difference-filter")!;
 const scopeLabel = document.querySelector<HTMLSpanElement>("#scope-label")!;
 const scopeValue = document.querySelector<HTMLElement>("#scope-value")!;
-const scopeDetail = document.querySelector<HTMLElement>("#scope-detail")!;
-const scopeNoteText = document.querySelector<HTMLSpanElement>("#scope-note-text")!;
-const summaryTitle = document.querySelector<HTMLHeadingElement>("#summary-title")!;
-const summaryDescription = document.querySelector<HTMLParagraphElement>("#summary-description")!;
+const workbench = document.querySelector<HTMLElement>(".workbench")!;
 const rankingLabel = document.querySelector<HTMLSpanElement>("#ranking-label")!;
 const metaLabel = document.querySelector<HTMLSpanElement>("#meta-label")!;
 const thirdLabel = document.querySelector<HTMLSpanElement>("#third-label")!;
 const fourthLabel = document.querySelector<HTMLSpanElement>("#fourth-label")!;
 const fifthLabel = document.querySelector<HTMLSpanElement>("#fifth-label")!;
 const pagination = document.querySelector<HTMLElement>("#ranking-pagination")!;
-const previousPage = document.querySelector<HTMLButtonElement>("#previous-page")!;
+const previousPage =
+  document.querySelector<HTMLButtonElement>("#previous-page")!;
 const nextPage = document.querySelector<HTMLButtonElement>("#next-page")!;
 const pageStatus = document.querySelector<HTMLSpanElement>("#page-status")!;
 const collectForm = document.querySelector<HTMLFormElement>("#collect-form")!;
-const collectButton = document.querySelector<HTMLButtonElement>("#collect-button")!;
-const collectorStatus = document.querySelector<HTMLParagraphElement>("#collector-status")!;
-const collectorDetails = document.querySelector<HTMLDetailsElement>("#collector-details")!;
-const collectorSummaryStatus = document.querySelector<HTMLSpanElement>("#collector-summary-status")!;
+const collectButton =
+  document.querySelector<HTMLButtonElement>("#collect-button")!;
+const collectorStatus =
+  document.querySelector<HTMLParagraphElement>("#collector-status")!;
+const collectorDetails =
+  document.querySelector<HTMLDetailsElement>("#collector-details")!;
+const collectorSummaryStatus = document.querySelector<HTMLSpanElement>(
+  "#collector-summary-status",
+)!;
 const drawer = document.querySelector<HTMLElement>("#term-drawer")!;
-const drawerContent = document.querySelector<HTMLDivElement>("#drawer-content")!;
-const drawerBackdrop = document.querySelector<HTMLDivElement>("#drawer-backdrop")!;
+const drawerContent =
+  document.querySelector<HTMLDivElement>("#drawer-content")!;
+const drawerBackdrop =
+  document.querySelector<HTMLDivElement>("#drawer-backdrop")!;
 const drawerClose = document.querySelector<HTMLButtonElement>("#drawer-close")!;
 const rankingCache = new Map<string, RankingSnapshot>();
 let rankingRequest = 0;
@@ -130,20 +193,44 @@ function currentMode(): RankingMode {
 }
 
 function escapeHtml(value: string): string {
-  return value.replace(/[&<>'"]/g, (character) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;",
-  })[character] ?? character);
+  return value.replace(
+    /[&<>'"]/g,
+    (character) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        "'": "&#39;",
+        '"': "&quot;",
+      })[character] ?? character,
+  );
 }
 
 function formatShareRatio(ratio: number | null): string {
   if (ratio === null) return "—";
-  const digits = ratio >= 100 ? 0 : ratio >= 10 ? 1 : ratio >= 0.1 ? 2
-    : ratio >= 0.01 ? 3 : ratio >= 0.001 ? 4 : 5;
+  const digits =
+    ratio >= 100
+      ? 0
+      : ratio >= 10
+        ? 1
+        : ratio >= 0.1
+          ? 2
+          : ratio >= 0.01
+            ? 3
+            : ratio >= 0.001
+              ? 4
+              : 5;
   return `${ratio.toFixed(digits)}倍`;
 }
 
-function setActive(container: HTMLElement, attribute: string, value: string): void {
-  for (const button of container.querySelectorAll<HTMLButtonElement>("button")) {
+function setActive(
+  container: HTMLElement,
+  attribute: string,
+  value: string,
+): void {
+  for (const button of container.querySelectorAll<HTMLButtonElement>(
+    "button",
+  )) {
     button.classList.toggle("active", button.dataset[attribute] === value);
   }
 }
@@ -156,15 +243,21 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 function renderMetricItems(labels: Array<[string, number]>): void {
-  metrics.innerHTML = labels.map(([label, value]) => `
+  metrics.innerHTML = labels
+    .map(
+      ([label, value]) => `
     <div><dt>${label}</dt><dd>${number.format(value)}</dd></div>
-  `).join("");
+  `,
+    )
+    .join("");
 }
 
 function renderMetrics(summary: Summary): void {
   const mode = currentMode();
   if (mode === "differences") {
-    const comparison = summary.analyses.differences;
+    const comparison = state.differenceUnit === "ginza"
+      ? summary.analyses.ginzaDifferences
+      : summary.analyses.differences;
     renderMetricItems([
       ["2022–23 文書", comparison.oldDocuments],
       ["2025+ 文書", comparison.newDocuments],
@@ -195,7 +288,9 @@ function renderJob(summary: Summary): void {
   const run = summary.lastRun;
   collectorStatus.classList.remove("error");
   collectButton.disabled = summary.job.running;
-  collectButton.querySelector("span")!.textContent = summary.job.running ? "収集中…" : "収集を開始";
+  collectButton.querySelector("span")!.textContent = summary.job.running
+    ? "収集中…"
+    : "収集を開始";
   if (summary.job.running) {
     collectorDetails.open = true;
     collectorSummaryStatus.textContent = "収集中";
@@ -205,7 +300,12 @@ function renderJob(summary: Summary): void {
     collectorStatus.textContent = `直前のジョブに失敗しました: ${summary.job.error}`;
     collectorStatus.classList.add("error");
   } else if (run) {
-    const label = run.status === "completed" ? "完了" : run.status === "partial" ? "一部完了" : run.status;
+    const label =
+      run.status === "completed"
+        ? "完了"
+        : run.status === "partial"
+          ? "一部完了"
+          : run.status;
     collectorSummaryStatus.textContent = `直近: ${number.format(run.repositories_collected)}リポジトリ`;
     collectorStatus.textContent = `直近の収集: ${label} · ${number.format(run.repositories_collected)}リポジトリ · ${number.format(run.documents_analyzed)}文書を解析`;
     collectorStatus.classList.toggle("error", run.status === "failed");
@@ -234,7 +334,9 @@ function cacheRanking(key: string, snapshot: RankingSnapshot): void {
 function showRanking(snapshot: RankingSnapshot): void {
   resultCount.textContent = snapshot.resultCount;
   ranking.innerHTML = snapshot.html;
-  pagination.hidden = snapshot.pagination === undefined || snapshot.pagination.total <= snapshot.pagination.limit;
+  pagination.hidden =
+    snapshot.pagination === undefined ||
+    snapshot.pagination.total <= snapshot.pagination.limit;
   if (snapshot.pagination) {
     const { offset, limit, total } = snapshot.pagination;
     previousPage.disabled = offset === 0;
@@ -248,33 +350,40 @@ function differenceSnapshot(
   total: number,
   offset: number,
   limit: number,
+  unit: DifferenceUnit,
 ): RankingSnapshot {
+  const unitLabel = unit === "ginza" ? "文節" : "表現";
   if (!rows.length) {
     return {
-      resultCount: total ? `${number.format(total)}表現中、該当ページは0件` : "0表現を表示",
+      resultCount: total
+        ? `${number.format(total)}${unitLabel}中、該当ページは0件`
+        : `0${unitLabel}を表示`,
       html: total
         ? `<div class="state-card"><strong>このページには表現がありません</strong><span>前のページへ戻ってください。</span></div>`
-        : `<div class="state-card"><strong>差分集計がまだありません</strong><span>新旧コーパスの比較処理を実行してください。</span></div>`,
+        : `<div class="state-card"><strong>${unit === "ginza" ? "GiNZA文節" : "連続表現"}の差分集計がまだありません</strong><span>新旧コーパスの比較処理を実行してください。</span></div>`,
       pagination: { offset, limit, total },
     };
   }
   const changeScores = rows.map((item) => {
-    if (item.shareRatio === null || item.shareRatio === 0) return Number.POSITIVE_INFINITY;
+    if (item.shareRatio === null || item.shareRatio === 0)
+      return Number.POSITIVE_INFINITY;
     return Math.abs(Math.log2(item.shareRatio));
   });
   const finiteMax = Math.max(...changeScores.filter(Number.isFinite), 1);
   return {
-    resultCount: `${number.format(offset + 1)}–${number.format(offset + rows.length)} / ${number.format(total)}表現`,
-    html: rows.map((item, index) => {
-      const score = changeScores[index] ?? finiteMax;
-      const bar = (Number.isFinite(score) ? score : finiteMax) / finiteMax * 100;
-      return `
-        <button class="rank-row" type="button" ${item.phraseId ? `data-key="${item.phraseId}" data-mode="phrases"` : ""}>
+    resultCount: `${number.format(offset + 1)}–${number.format(offset + rows.length)} / ${number.format(total)}${unitLabel}`,
+    html: rows
+      .map((item, index) => {
+        const score = changeScores[index] ?? finiteMax;
+        const bar =
+          ((Number.isFinite(score) ? score : finiteMax) / finiteMax) * 100;
+        return `
+        <button class="rank-row" type="button" ${item.phraseId ? `data-key="${item.phraseId}" data-mode="${unit}"` : ""}>
           <span class="rank-term">
             <span class="rank-number">${String(item.rank).padStart(2, "0")}</span>
             <span class="term-stack"><strong>${escapeHtml(item.display)}</strong><i style="--bar:${Math.max(2, bar)}%"></i></span>
           </span>
-          <span><em class="pos-tag">${item.tokenCount}トークン</em></span>
+          <span><em class="pos-tag">${item.tokenCount}${unit === "ginza" ? "形態素" : "トークン"}</em></span>
           <span class="numeric">${number.format(item.oldOccurrences)}</span>
           <span class="numeric">${number.format(item.newOccurrences)}</span>
           <span class="numeric primary-value difference-value">
@@ -283,7 +392,8 @@ function differenceSnapshot(
           </span>
         </button>
       `;
-    }).join(""),
+      })
+      .join(""),
     pagination: { offset, limit, total },
   };
 }
@@ -305,16 +415,19 @@ function termsSnapshot(
   const max = Math.max(...rows.map(metric), 1);
   return {
     resultCount: `${number.format(rows.length)}${unit}を表示`,
-    html: rows.map((item, index) => {
-      const key = isPhrase ? String((item as Phrase).id) : encodeURIComponent((item as Term).termKey);
-      const meta = isPhrase
-        ? `${(item as Phrase).tokenCount}${isGinza ? "形態素" : "トークン"}`
-        : (item as Term).pos;
-      return `
+    html: rows
+      .map((item, index) => {
+        const key = isPhrase
+          ? String((item as Phrase).id)
+          : encodeURIComponent((item as Term).termKey);
+        const meta = isPhrase
+          ? `${(item as Phrase).tokenCount}${isGinza ? "形態素" : "トークン"}`
+          : (item as Term).pos;
+        return `
         <button class="rank-row" type="button" data-key="${key}" data-mode="${mode}">
           <span class="rank-term">
             <span class="rank-number">${String(index + 1).padStart(2, "0")}</span>
-            <span class="term-stack"><strong>${escapeHtml(item.display)}</strong><i style="--bar:${Math.max(2, metric(item) / max * 100)}%"></i></span>
+            <span class="term-stack"><strong>${escapeHtml(item.display)}</strong><i style="--bar:${Math.max(2, (metric(item) / max) * 100)}%"></i></span>
           </span>
           <span><em class="pos-tag">${escapeHtml(meta)}</em></span>
           <span class="numeric ${state.sort === "occurrences" ? "primary-value" : ""}">${number.format(item.occurrences)}</span>
@@ -322,7 +435,8 @@ function termsSnapshot(
           <span class="numeric ${state.sort === "repositories" ? "primary-value" : ""}">${number.format(item.repositories)}</span>
         </button>
       `;
-    }).join(""),
+      })
+      .join(""),
   };
 }
 
@@ -331,9 +445,24 @@ async function loadTerms(): Promise<void> {
   const isPhrase = mode === "phrases";
   const isGinza = mode === "ginza";
   const isDifference = mode === "differences";
-  const loadingLabel = isDifference ? "年代差分" : isGinza ? "GiNZA文節" : isPhrase ? "連続表現" : "語彙";
-  const params = new URLSearchParams({ pos: state.pos, q: state.query, sort: state.sort, limit: "100" });
+  const differenceUnit = state.differenceUnit;
+  const loadingLabel = isDifference
+    ? differenceUnit === "ginza"
+      ? "GiNZA文節の年代差分"
+      : "連続表現の年代差分"
+    : isGinza
+      ? "GiNZA文節"
+      : isPhrase
+        ? "連続表現"
+        : "語彙";
+  const params = new URLSearchParams({
+    pos: state.pos,
+    q: state.query,
+    sort: state.sort,
+    limit: "100",
+  });
   const differenceParams = new URLSearchParams({
+    unit: differenceUnit,
     direction: state.direction,
     q: state.query,
     limit: String(DIFFERENCE_PAGE_SIZE),
@@ -341,8 +470,11 @@ async function loadTerms(): Promise<void> {
   });
   const url = isDifference
     ? `/api/phrase-differences?${differenceParams}`
-    : isGinza ? `/api/ginza-phrases?${params}`
-      : isPhrase ? `/api/phrases?${params}` : `/api/terms?${params}`;
+    : isGinza
+      ? `/api/ginza-phrases?${params}`
+      : isPhrase
+        ? `/api/phrases?${params}`
+        : `/api/terms?${params}`;
   const requestId = ++rankingRequest;
   const cached = rankingCache.get(url);
   if (cached) {
@@ -367,11 +499,18 @@ async function loadTerms(): Promise<void> {
         offset: number;
         limit: number;
       }>(url);
-      snapshot = differenceSnapshot(response.rows, response.total, response.offset, response.limit);
+      snapshot = differenceSnapshot(
+        response.rows,
+        response.total,
+        response.offset,
+        response.limit,
+        differenceUnit,
+      );
     } else {
-      const response = isPhrase || isGinza
-        ? await fetchJson<{ rows: Phrase[] }>(url)
-        : await fetchJson<{ rows: Term[] }>(url);
+      const response =
+        isPhrase || isGinza
+          ? await fetchJson<{ rows: Phrase[] }>(url)
+          : await fetchJson<{ rows: Term[] }>(url);
       const contentMode = isGinza ? "ginza" : isPhrase ? "phrases" : "terms";
       snapshot = termsSnapshot(response.rows, contentMode);
     }
@@ -392,10 +531,16 @@ async function loadTerms(): Promise<void> {
 function highlightSnippet(snippet: string, display: string): string {
   const escaped = escapeHtml(snippet);
   const needle = escapeHtml(display).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return escaped.replace(new RegExp(needle, "gi"), (match) => `<mark>${match}</mark>`);
+  return escaped.replace(
+    new RegExp(needle, "gi"),
+    (match) => `<mark>${match}</mark>`,
+  );
 }
 
-async function openTerm(key: string, mode: "terms" | "phrases" | "ginza"): Promise<void> {
+async function openTerm(
+  key: string,
+  mode: "terms" | "phrases" | "ginza",
+): Promise<void> {
   drawerBackdrop.hidden = false;
   drawer.setAttribute("aria-hidden", "false");
   drawer.classList.add("open");
@@ -403,27 +548,32 @@ async function openTerm(key: string, mode: "terms" | "phrases" | "ginza"): Promi
   try {
     const phraseMode = mode === "phrases";
     const ginzaMode = mode === "ginza";
-    const detail = phraseMode || ginzaMode
-      ? await fetchJson<PhraseDetail>(`/api/${ginzaMode ? "ginza-phrases" : "phrases"}/${encodeURIComponent(key)}`)
-      : await fetchJson<TermDetail>(`/api/terms/${encodeURIComponent(key)}`);
-    const primary = phraseMode || ginzaMode
-      ? (detail as PhraseDetail).summary
-      : (detail as TermDetail).summary[0]!;
+    const detail =
+      phraseMode || ginzaMode
+        ? await fetchJson<PhraseDetail>(
+            `/api/${ginzaMode ? "ginza-phrases" : "phrases"}/${encodeURIComponent(key)}`,
+          )
+        : await fetchJson<TermDetail>(`/api/terms/${encodeURIComponent(key)}`);
+    const primary =
+      phraseMode || ginzaMode
+        ? (detail as PhraseDetail).summary
+        : (detail as TermDetail).summary[0]!;
     const contexts = detail.contexts;
-    const meta = phraseMode || ginzaMode
-      ? `${(primary as Phrase).tokenCount}${ginzaMode ? "形態素" : "トークン"}`
-      : (primary as Term).pos;
+    const meta =
+      phraseMode || ginzaMode
+        ? `${(primary as Phrase).tokenCount}${ginzaMode ? "形態素" : "トークン"}`
+        : (primary as Term).pos;
     drawerContent.innerHTML = `
-      <p class="section-kicker">Usage trace</p>
       <h2 id="drawer-title">${escapeHtml(primary.display)}</h2>
       <div class="drawer-meta">
         <span>${escapeHtml(meta)}</span>
         <span>${number.format(primary.repositories)}リポジトリ</span>
         <span>${number.format(primary.occurrences)}回</span>
       </div>
-      <p class="drawer-lead">集計値の根拠になった文書と周辺文です。</p>
       <div class="contexts">
-        ${contexts.map((context) => `
+        ${contexts
+          .map(
+            (context) => `
           <article class="context-card">
             <div class="context-source">
               <a href="${escapeHtml(context.repositoryUrl)}" target="_blank" rel="noreferrer">${escapeHtml(context.repository)}</a>
@@ -434,7 +584,9 @@ async function openTerm(key: string, mode: "terms" | "phrases" | "ginza"): Promi
               ${escapeHtml(context.path)} · L${context.lineNumber} <span aria-hidden="true">↗</span>
             </a>
           </article>
-        `).join("")}
+        `,
+          )
+          .join("")}
       </div>
     `;
   } catch (error) {
@@ -445,7 +597,9 @@ async function openTerm(key: string, mode: "terms" | "phrases" | "ginza"): Promi
 function closeDrawer(): void {
   drawer.classList.remove("open");
   drawer.setAttribute("aria-hidden", "true");
-  window.setTimeout(() => { drawerBackdrop.hidden = true; }, 180);
+  window.setTimeout(() => {
+    drawerBackdrop.hidden = true;
+  }, 180);
 }
 
 const sortLabels: Record<RankingSort, string> = {
@@ -464,53 +618,52 @@ function updateInterface(): void {
   setActive(unitControls, "unit", state.unit);
   setActive(sortControls, "sort", state.sort);
   setActive(differenceControls, "direction", state.direction);
+  setActive(differenceUnitControls, "differenceUnit", state.differenceUnit);
 
   unitControlBlock.hidden = isDifference;
+  differenceUnitControlBlock.hidden = !isDifference;
   sortMenu.hidden = isDifference;
   if (isDifference) sortMenu.open = false;
   posFilter.hidden = mode !== "terms";
   differenceFilter.hidden = !isDifference;
-  methodNote.hidden = mode === "terms";
-  methodNote.textContent = isDifference
-    ? "Sudachi B · 2〜6連続トークンを、コーパス内構成比の倍率で比較"
-    : isGinza
-      ? "GiNZA · 係り受け解析による文節"
-      : "Sudachi B · 2〜6連続トークン";
+  // Drives the mobile column layout: the comparison view has to keep both
+  // occurrence columns, which the ranking views can afford to drop.
+  workbench.classList.toggle("is-differences", isDifference);
 
   sortLabel.textContent = sortLabels[state.sort];
-  pathPurpose.textContent = isDifference ? "年代比較" : "頻出ランキング";
-  pathUnit.textContent = isDifference ? "連続表現" : isGinza ? "文節" : isPhrase ? "連続表現" : "単語";
-  pathMetric.textContent = isDifference ? "構成比の倍率" : sortLabels[state.sort];
-
   scopeLabel.textContent = isDifference ? "比較期間" : "対象期間";
   scopeValue.textContent = isDifference ? "2022–2023 → 2025+" : "2025年以降";
-  const comparison = latestSummary?.analyses.differences;
-  scopeDetail.textContent = isDifference
-    ? comparison
-      ? `${number.format(comparison.oldDocuments)} → ${number.format(comparison.newDocuments)}文書`
-      : "新旧コーパスを比較"
-    : "公開Markdownの現行版";
-  scopeNoteText.textContent = isDifference
-    ? "2022–2023年と2025年以降の公開Markdownを比較"
-    : "2025年以降に変更された公開Markdown";
-
-  summaryTitle.textContent = isDifference
-    ? "表現の増減をコーパス内の割合で比べる"
-    : "実際に使われた回数を基準に読む";
-  summaryDescription.textContent = isDifference
-    ? "各年代の全連続表現に占める構成比を求め、2022–23年を1とした倍率で順位付けします。0回は倍率計算上1回として扱い、生の出現差も併記します。"
-    : `同じ文書内の繰り返しも一回ずつ数え、${sortLabels[state.sort]}が多い順に表示します。`;
 
   rankingLabel.textContent = isDifference
-    ? state.direction === "increased" ? "順位・増えた連続表現" : "順位・減った連続表現"
-    : isGinza ? "順位・文節" : isPhrase ? "順位・連続表現" : "順位・単語";
-  metaLabel.textContent = isGinza ? "構成" : isPhrase || isDifference ? "長さ" : "品詞";
+    ? state.direction === "increased"
+      ? `順位・増えた${state.differenceUnit === "ginza" ? "文節" : "連続表現"}`
+      : `順位・減った${state.differenceUnit === "ginza" ? "文節" : "連続表現"}`
+    : isGinza
+      ? "順位・文節"
+      : isPhrase
+        ? "順位・連続表現"
+        : "順位・単語";
+  metaLabel.textContent = isGinza || (isDifference && state.differenceUnit === "ginza")
+    ? "構成"
+    : isPhrase || isDifference
+      ? "長さ"
+      : "品詞";
   thirdLabel.textContent = isDifference ? "2022–23 出現" : "出現";
   fourthLabel.textContent = isDifference ? "2025+ 出現" : "文書";
   fifthLabel.textContent = isDifference ? "構成比倍率・出現差" : "リポジトリ";
+  // Narrow screens keep only the column being sorted by, so the header has to
+  // know which one that is — the rows already carry .primary-value.
+  thirdLabel.classList.toggle("is-sorted", state.sort === "occurrences");
+  fourthLabel.classList.toggle("is-sorted", state.sort === "documents");
+  fifthLabel.classList.toggle("is-sorted", state.sort === "repositories");
+
   searchInput.placeholder = isDifference
-    ? "年代差分から表現を検索"
-    : isGinza ? "文節を検索" : isPhrase ? "連続表現を検索" : "単語を検索";
+    ? `${state.differenceUnit === "ginza" ? "GiNZA文節" : "連続表現"}の年代差分を検索`
+    : isGinza
+      ? "文節を検索"
+      : isPhrase
+        ? "連続表現を検索"
+        : "単語を検索";
   searchInput.setAttribute("aria-label", searchInput.placeholder);
 
   if (latestSummary) renderMetrics(latestSummary);
@@ -526,7 +679,9 @@ searchInput.addEventListener("input", () => {
 });
 
 posControls.addEventListener("click", (event) => {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-pos]");
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-pos]",
+  );
   if (!button || button.dataset.pos === undefined) return;
   state.pos = button.dataset.pos;
   setActive(posControls, "pos", state.pos);
@@ -534,17 +689,44 @@ posControls.addEventListener("click", (event) => {
 });
 
 differenceControls.addEventListener("click", (event) => {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-direction]");
-  if (button?.dataset.direction !== "increased" && button?.dataset.direction !== "decreased") return;
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-direction]",
+  );
+  if (
+    button?.dataset.direction !== "increased" &&
+    button?.dataset.direction !== "decreased"
+  )
+    return;
   state.direction = button.dataset.direction;
   state.differenceOffset = 0;
   updateInterface();
   void loadTerms();
 });
 
+differenceUnitControls.addEventListener("click", (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-difference-unit]",
+  );
+  if (
+    button?.dataset.differenceUnit !== "phrases" &&
+    button?.dataset.differenceUnit !== "ginza"
+  )
+    return;
+  state.differenceUnit = button.dataset.differenceUnit;
+  state.differenceOffset = 0;
+  updateInterface();
+  void loadTerms();
+});
+
 viewControls.addEventListener("click", (event) => {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-view]");
-  if (button?.dataset.view !== "ranking" && button?.dataset.view !== "differences") return;
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-view]",
+  );
+  if (
+    button?.dataset.view !== "ranking" &&
+    button?.dataset.view !== "differences"
+  )
+    return;
   state.view = button.dataset.view;
   state.differenceOffset = 0;
   updateInterface();
@@ -552,8 +734,14 @@ viewControls.addEventListener("click", (event) => {
 });
 
 unitControls.addEventListener("click", (event) => {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-unit]");
-  if (!button || !["terms", "phrases", "ginza"].includes(button.dataset.unit ?? "")) return;
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-unit]",
+  );
+  if (
+    !button ||
+    !["terms", "phrases", "ginza"].includes(button.dataset.unit ?? "")
+  )
+    return;
   state.unit = button.dataset.unit as RankingUnit;
   state.view = "ranking";
   state.differenceOffset = 0;
@@ -562,8 +750,16 @@ unitControls.addEventListener("click", (event) => {
 });
 
 sortControls.addEventListener("click", (event) => {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-sort]");
-  if (!button || !["repositories", "documents", "occurrences"].includes(button.dataset.sort ?? "")) return;
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-sort]",
+  );
+  if (
+    !button ||
+    !["repositories", "documents", "occurrences"].includes(
+      button.dataset.sort ?? "",
+    )
+  )
+    return;
   state.sort = button.dataset.sort as RankingSort;
   sortMenu.open = false;
   updateInterface();
@@ -571,7 +767,10 @@ sortControls.addEventListener("click", (event) => {
 });
 
 previousPage.addEventListener("click", () => {
-  state.differenceOffset = Math.max(0, state.differenceOffset - DIFFERENCE_PAGE_SIZE);
+  state.differenceOffset = Math.max(
+    0,
+    state.differenceOffset - DIFFERENCE_PAGE_SIZE,
+  );
   void loadTerms();
 });
 
@@ -581,10 +780,15 @@ nextPage.addEventListener("click", () => {
 });
 
 ranking.addEventListener("click", (event) => {
-  const row = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-key]");
-  if (row?.dataset.key && (
-    row.dataset.mode === "terms" || row.dataset.mode === "phrases" || row.dataset.mode === "ginza"
-  )) {
+  const row = (event.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-key]",
+  );
+  if (
+    row?.dataset.key &&
+    (row.dataset.mode === "terms" ||
+      row.dataset.mode === "phrases" ||
+      row.dataset.mode === "ginza")
+  ) {
     void openTerm(decodeURIComponent(row.dataset.key), row.dataset.mode);
   }
 });
@@ -595,8 +799,11 @@ collectForm.addEventListener("submit", async (event) => {
   collectButton.disabled = true;
   collectButton.querySelector("span")!.textContent = "開始中…";
   try {
-    const maxRepos = Number(document.querySelector<HTMLInputElement>("#collect-limit")!.value);
-    const since = document.querySelector<HTMLInputElement>("#collect-since")!.value;
+    const maxRepos = Number(
+      document.querySelector<HTMLInputElement>("#collect-limit")!.value,
+    );
+    const since =
+      document.querySelector<HTMLInputElement>("#collect-since")!.value;
     await fetchJson<Job>("/api/jobs/direct", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

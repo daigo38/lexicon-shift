@@ -8,53 +8,27 @@
   </head>
   <body>
     <div id="app">
-      <header class="masthead">
-        <div class="brand-lockup">
-          <div class="brand-mark" aria-hidden="true"><span>語</span></div>
-          <div>
-            <p class="eyebrow">The global atlas of language before and after LLMs</p>
-            <h1>Lexicon Shift</h1>
-          </div>
-        </div>
-        <div class="scope-note">
-          <span class="live-dot" aria-hidden="true"></span>
-          <span id="scope-note-text">2025年以降に変更された公開Markdown</span>
-        </div>
-      </header>
-
       <main>
-        <section class="summary-band" aria-labelledby="summary-title">
-          <div class="summary-copy">
-            <p class="section-kicker">Corpus</p>
-            <h2 id="summary-title">実際に使われた回数を基準に読む</h2>
-            <p id="summary-description">同じ文書内の繰り返しも一回ずつ数え、出現回数が多い順に表示します。</p>
-          </div>
+        <section class="summary-band" aria-label="コーパスの規模">
           <dl class="metrics" id="metrics" aria-live="polite">
-            <div><dt>リポジトリ</dt><dd>—</dd></div>
-            <div><dt>文書</dt><dd>—</dd></div>
-            <div><dt>語彙</dt><dd>—</dd></div>
-            <div><dt>出現</dt><dd>—</dd></div>
+            <div><dt>2022–23 文書</dt><dd>—</dd></div>
+            <div><dt>2025+ 文書</dt><dd>—</dd></div>
+            <div><dt>増えた表現</dt><dd>—</dd></div>
+            <div><dt>減った表現</dt><dd>—</dd></div>
           </dl>
         </section>
 
         <section class="workbench" aria-label="語彙ランキング">
           <div class="analysis-controls">
-            <div class="analysis-path" aria-label="現在の分析条件" aria-live="polite">
-              <span id="path-purpose">頻出ランキング</span>
-              <b aria-hidden="true">→</b>
-              <span id="path-unit">単語</span>
-              <b aria-hidden="true">→</b>
-              <span id="path-metric">出現回数</span>
-            </div>
             <div class="analysis-grid">
               <div class="control-block">
                 <span class="control-label">分析</span>
                 <div class="segmented intent-segmented" id="view-controls" aria-label="分析目的">
-                  <button type="button" data-view="ranking" class="active">頻出ランキング</button>
-                  <button type="button" data-view="differences">年代比較</button>
+                  <button type="button" data-view="differences" class="active">年代比較</button>
+                  <button type="button" data-view="ranking">頻出ランキング</button>
                 </div>
               </div>
-              <div class="control-block" id="unit-control-block">
+              <div class="control-block" id="unit-control-block" hidden>
                 <span class="control-label">表現単位</span>
                 <div class="unit-segmented" id="unit-controls" aria-label="表現単位">
                   <button type="button" data-unit="terms" class="active"><strong>単語</strong><small>Sudachi B</small></button>
@@ -62,35 +36,41 @@
                   <button type="button" data-unit="ginza"><strong>文節</strong><small>GiNZA</small></button>
                 </div>
               </div>
+              <div class="control-block" id="difference-unit-control-block">
+                <span class="control-label">比較する表現単位</span>
+                <div class="unit-segmented" id="difference-unit-controls" aria-label="年代比較の表現単位">
+                  <button type="button" data-difference-unit="phrases" class="active"><strong>連続表現</strong><small>Sudachi B · 2〜6</small></button>
+                  <button type="button" data-difference-unit="ginza"><strong>文節</strong><small>GiNZA</small></button>
+                </div>
+              </div>
               <div class="scope-card">
-                <span class="control-label" id="scope-label">対象期間</span>
-                <strong id="scope-value">2025年以降</strong>
-                <small id="scope-detail">公開Markdownの現行版</small>
+                <span class="control-label" id="scope-label">比較期間</span>
+                <strong id="scope-value">2022–2023 → 2025+</strong>
               </div>
             </div>
           </div>
 
           <div class="toolbar">
             <label class="search-field">
-              <span class="visually-hidden">語彙を検索</span>
+              <span class="visually-hidden">表現を検索</span>
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m21 21-4.3-4.3m2.3-5.2A7.5 7.5 0 1 1 4 11.5a7.5 7.5 0 0 1 15 0Z"/></svg>
-              <input id="term-search" type="search" autocomplete="off" placeholder="語彙を検索" />
+              <input id="term-search" type="search" autocomplete="off" placeholder="表現を検索" />
               <kbd>⌘ K</kbd>
             </label>
             <div class="toolbar-controls">
-              <details class="sort-menu" id="sort-menu">
+              <details class="sort-menu" id="sort-menu" hidden>
                 <summary><span>並び順</span><strong id="sort-label">出現回数</strong><i aria-hidden="true">⌄</i></summary>
                 <div class="sort-options" id="sort-controls" role="group" aria-label="ランキングの並び順">
-                  <button type="button" data-sort="repositories"><strong>リポジトリ普及度</strong><small>多くのリポジトリに現れる順</small></button>
-                  <button type="button" data-sort="documents"><strong>文書数</strong><small>多くの文書に現れる順</small></button>
-                  <button type="button" data-sort="occurrences" class="active"><strong>出現回数</strong><small>すべての使用回数が多い順</small></button>
+                  <button type="button" data-sort="repositories">リポジトリ数</button>
+                  <button type="button" data-sort="documents">文書数</button>
+                  <button type="button" data-sort="occurrences" class="active">出現回数</button>
                 </div>
               </details>
             </div>
           </div>
 
           <div class="filter-line">
-            <div class="context-filter" id="pos-filter">
+            <div class="context-filter" id="pos-filter" hidden>
               <span class="filter-label">品詞</span>
               <div class="chip-group" id="pos-controls">
                 <button type="button" data-pos="" class="active">すべて</button>
@@ -100,19 +80,18 @@
                 <button type="button" data-pos="副詞">副詞</button>
               </div>
             </div>
-            <div class="context-filter" id="difference-filter" hidden>
+            <div class="context-filter" id="difference-filter">
               <span class="filter-label">変化方向</span>
               <div class="chip-group" id="difference-controls">
                 <button type="button" data-direction="increased" class="active">増えた表現</button>
                 <button type="button" data-direction="decreased">減った表現</button>
               </div>
             </div>
-            <p id="method-note" class="method-note" hidden></p>
             <p id="result-count" class="result-count">読み込み中</p>
           </div>
 
           <div class="ranking-head" aria-hidden="true">
-            <span id="ranking-label">順位・語彙</span><span id="meta-label">品詞</span><span id="third-label">出現</span><span id="fourth-label">文書</span><span id="fifth-label">リポジトリ</span>
+            <span id="ranking-label">順位・増えた連続表現</span><span id="meta-label">長さ</span><span id="third-label">2022–23 出現</span><span id="fourth-label">2025+ 出現</span><span id="fifth-label">構成比倍率・出現差</span>
           </div>
           <div id="ranking" class="ranking" aria-live="polite"></div>
           <nav id="ranking-pagination" class="ranking-pagination" aria-label="年代差分のページ" hidden>
@@ -125,13 +104,12 @@
         <section class="collector-shell" aria-label="データ収集">
           <details class="collector-disclosure" id="collector-details">
             <summary>
-              <span><small>Corpus management</small><strong>データ収集を管理</strong></span>
+              <span><strong>データ収集を管理</strong></span>
               <span class="collector-summary-status" id="collector-summary-status">必要なときだけ開く</span>
               <i aria-hidden="true">＋</i>
             </summary>
             <div class="collector" aria-labelledby="collector-title">
               <div class="collector-intro">
-                <p class="section-kicker">Collector</p>
                 <h2 id="collector-title">コーパスを増やす</h2>
                 <p>日本語を含むMarkdownを直接探し、2025年以降に変更された代表文書をリポジトリごとに解析します。</p>
               </div>
@@ -155,11 +133,6 @@
           </details>
         </section>
       </main>
-
-      <footer>
-        <span>単語・連続表現: Sudachi B / 文節: GiNZA / コードブロック除外</span>
-        <span>公開リポジトリの現行版を集計</span>
-      </footer>
     </div>
 
     <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
