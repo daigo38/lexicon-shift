@@ -37,7 +37,7 @@ app.use("*", async (c, next) => {
   }
 });
 
-app.get("/api/health", (c) => c.json({ ok: true, service: "github-japanese-lexicon" }));
+app.get("/api/health", (c) => c.json({ ok: true, service: "lexicon-shift" }));
 
 app.get("/api/summary", (c) => {
   const totals = db.query(`

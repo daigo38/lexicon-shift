@@ -126,7 +126,7 @@ class GitHubClient:
                 "Accept": "application/vnd.github+json",
                 "Authorization": f"Bearer {self.token}",
                 "Content-Type": "application/json",
-                "User-Agent": "github-japanese-lexicon",
+                "User-Agent": "lexicon-shift",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
         )

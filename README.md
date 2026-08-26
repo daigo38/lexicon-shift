@@ -1,6 +1,6 @@
-# GitHub 日本語語彙地図
+# Lexicon Shift
 
-2025年以降に変更された公開GitHubリポジトリのMarkdownを収集し、日本語本文から内容語を抽出してランキング表示するローカルWebアプリです。
+公開テキストの語彙・表現が時代とともにどう変わるかを観測するローカルWebアプリです。現在の実装では、2025年以降に変更された公開GitHubリポジトリのMarkdownを収集し、日本語本文をランキングと年代差分で分析します。
 
 ランキングは標準で総出現回数順です。同じ文書内に複数回登場した場合も、その回数をすべて数えます。文書数・リポジトリ数順にも切り替えられ、ランキング語を開くと集計元のリポジトリ、文書、周辺文、GitHub上の行番号へ遡れます。
 
@@ -44,7 +44,7 @@ GitHub Code Search（不足分の日本語 .md を直接探索）
 必要なもの：Bun、Python、uv、Git、認証済みGitHub CLI。
 
 ```bash
-cd ~/Dev/github-japanese-lexicon
+cd ~/Dev/lexicon-shift
 
 # 初回のみ
 npm install

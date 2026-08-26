@@ -7,7 +7,7 @@ type Fields = Record<string, unknown>;
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const logsDir = join(projectRoot, "logs");
-const service = "github-japanese-lexicon";
+const service = "lexicon-shift";
 
 function tokyoTimestamp(date = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {

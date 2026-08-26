@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "github-japanese-lexicon",
+      "name": "lexicon-shift",
       "dependencies": {
         "hono": "latest",
       },

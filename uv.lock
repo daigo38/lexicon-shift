@@ -353,7 +353,7 @@ wheels = [
 ]
 
 [[package]]
-name = "github-japanese-lexicon-worker"
+name = "lexicon-shift-worker"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

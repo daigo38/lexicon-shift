@@ -54,7 +54,7 @@ def log(level: str, message: str, **fields: Any) -> None:
     entry = {
         "ts": now_tokyo(),
         "level": level,
-        "service": "github-japanese-lexicon-worker",
+        "service": "lexicon-shift-worker",
         "message": message,
         **fields,
     }

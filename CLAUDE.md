@@ -1,4 +1,4 @@
-# GitHub Japanese Lexicon
+# Lexicon Shift
 
 Local Bun + Hono + Vite application that collects public Markdown changed since 2025, analyzes Japanese prose with SudachiPy, and exposes repository-frequency rankings with source contexts.
 
