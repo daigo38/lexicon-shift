@@ -86,6 +86,25 @@ class JapaneseMarkdownAnalyzerTest(unittest.TestCase):
         self.assertTrue({"設定", "変更", "説明"}.issubset(keys))
         self.assertTrue({"よる", "言う", "なし", "別", "実際"}.isdisjoint(keys))
 
+    def test_extracts_contiguous_phrases_with_function_words(self) -> None:
+        result, _ = self.analyzer.analyze_phrases(
+            "これはGitHub上の公開リポジトリではない。そうではありません。"
+        )
+        phrases = {(phrase.display, phrase.token_count) for phrase in result}
+
+        self.assertIn(("ではない", 3), phrases)
+        self.assertIn(("GitHub上の公開リポジトリ", 5), phrases)
+        self.assertIn(("ではありません", 5), phrases)
+
+    def test_phrase_extraction_does_not_cross_punctuation_or_code(self) -> None:
+        result, _ = self.analyzer.analyze_phrases(
+            "公開リポジトリです。設定を変更します。\n\n```text\n秘密の定型表現ではない\n```"
+        )
+        displays = {phrase.display for phrase in result}
+
+        self.assertNotIn("です設定", displays)
+        self.assertNotIn("秘密の定型表現", displays)
+
 
 if __name__ == "__main__":
     unittest.main()

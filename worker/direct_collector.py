@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from collector import (
     log,
     now_tokyo,
     open_database,
+    refresh_term_rankings,
     save_analysis,
     update_run,
     upsert_repository,
@@ -62,10 +64,19 @@ SIZE_BUCKETS = (
 MAX_CANDIDATES_PER_REPOSITORY = 3
 GRAPHQL_BATCH_SIZE = 100
 DOWNLOAD_WORKERS = 24
-VERIFY_WORKERS = 50
+VERIFY_WORKERS = 12
 ANALYZE_BATCH_SIZE = 25
 MAX_DOCUMENT_BYTES = 1_000_000
 ATOM_UPDATED_RE = re.compile(rb"<updated>([^<]+)</updated>")
+ATOM_RATE_LOCK = threading.Lock()
+ATOM_NEXT_REQUEST_AT = 0.0
+ATOM_BLOCKED_UNTIL = 0.0
+ATOM_MIN_INTERVAL = 0.12
+RETRYABLE_HTTP_STATUSES = {500, 502, 503, 504}
+
+
+def retryable_http_status(status: int) -> bool:
+    return status in RETRYABLE_HTTP_STATUSES
 
 
 @dataclass(frozen=True)
@@ -136,6 +147,9 @@ class GitHubClient:
                     if attempt < 3:
                         self._wait_for_rate_limit(resource)
                         continue
+                if retryable_http_status(error.code) and attempt < 3:
+                    time.sleep(2 ** attempt)
+                    continue
                 detail = error.read().decode("utf-8", errors="replace")[:1000]
                 raise RuntimeError(f"GitHub API {error.code}: {detail}") from error
             except (URLError, TimeoutError) as error:
@@ -182,26 +196,30 @@ def parse_search_ref(html_url: str, path: str) -> str:
 
 
 def search_plan(max_pages: int) -> Iterable[tuple[str, int]]:
-    # Exhaust multiple result pages for one excluded function word before
-    # switching words. This yields fewer duplicate repositories than taking
-    # the top-ranked page for many overlapping Japanese terms.
-    for term in SEARCH_TERMS:
-        for page in range(1, max_pages + 1):
+    # Rotate discovery terms before going deeper. Once a broad Japanese term
+    # has been searched, its deeper pages overlap heavily with the next term;
+    # breadth first yields more distinct repositories per rate-limited page.
+    for page in range(1, max_pages + 1):
+        for term in SEARCH_TERMS:
             for minimum, maximum in SIZE_BUCKETS:
                 yield f'"{term}" extension:md size:{minimum}..{maximum}', page
 
 
-def repository_search_plan(since: str, max_pages: int) -> Iterable[tuple[str, int]]:
+def repository_search_plan(
+    since: str,
+    max_pages: int,
+    until: str | None = None,
+) -> Iterable[tuple[str, int]]:
     cursor = datetime.strptime(since, "%Y-%m-%d").date().replace(day=1)
-    today = date.today()
+    last_day = datetime.strptime(until, "%Y-%m-%d").date() if until else date.today()
     months: list[tuple[date, date]] = []
-    while cursor <= today:
+    while cursor <= last_day:
         next_month = (
             date(cursor.year + 1, 1, 1)
             if cursor.month == 12
             else date(cursor.year, cursor.month + 1, 1)
         )
-        months.append((cursor, min(next_month - timedelta(days=1), today)))
+        months.append((cursor, min(next_month - timedelta(days=1), last_day)))
         cursor = next_month
     for start, end in reversed(months):
         query = (
@@ -357,6 +375,90 @@ def build_metadata_query(rows: list[sqlite3.Row]) -> tuple[str, dict[str, Any]]:
     return f"query({', '.join(definitions)}) {{ {' '.join(fields)} }}", variables
 
 
+def build_commit_dates_query(rows: list[sqlite3.Row]) -> tuple[str, dict[str, Any]]:
+    definitions: list[str] = []
+    fields: list[str] = []
+    variables: dict[str, Any] = {}
+    for index, row in enumerate(rows):
+        owner, name = str(row["repository"]).split("/", 1)
+        definitions.extend(
+            [
+                f"$owner{index}: String!",
+                f"$name{index}: String!",
+                f"$expression{index}: String!",
+                f"$path{index}: String!",
+            ]
+        )
+        variables.update(
+            {
+                f"owner{index}": owner,
+                f"name{index}": name,
+                f"expression{index}": str(row["ref"]),
+                f"path{index}": str(row["path"]),
+            }
+        )
+        fields.append(
+            f"""
+            c{index}: repository(owner: $owner{index}, name: $name{index}) {{
+              object(expression: $expression{index}) {{
+                ... on Commit {{
+                  history(first: 1, path: $path{index}) {{ nodes {{ committedDate }} }}
+                }}
+              }}
+            }}
+            """
+        )
+    return f"query({', '.join(definitions)}) {{ {' '.join(fields)} }}", variables
+
+
+def fetch_last_commits(
+    client: GitHubClient,
+    rows: list[sqlite3.Row],
+) -> tuple[dict[int, str], dict[int, str]]:
+    resolved: dict[int, str] = {}
+    unresolved: dict[int, str] = {}
+    chunks = [rows[index:index + 25] for index in range(0, len(rows), 25)]
+
+    def fetch_chunk(chunk: list[sqlite3.Row]) -> tuple[list[sqlite3.Row], dict[str, Any]]:
+        query, variables = build_commit_dates_query(chunk)
+        return chunk, client.graphql(query, variables)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = {executor.submit(fetch_chunk, chunk): chunk for chunk in chunks}
+        for future in as_completed(futures):
+            chunk = futures[future]
+            try:
+                _, result = future.result()
+                data = result.get("data") or {}
+                for index, row in enumerate(chunk):
+                    nodes = (
+                        (((data.get(f"c{index}") or {}).get("object") or {}).get("history") or {})
+                        .get("nodes") or []
+                    )
+                    committed_at = nodes[0].get("committedDate") if nodes else None
+                    if committed_at:
+                        resolved[int(row["id"])] = str(committed_at)
+                    else:
+                        unresolved[int(row["id"])] = "GraphQL returned no commit for this path"
+            except Exception as error:
+                log("warning", "batched commit lookup failed; using Atom fallback", error=str(error))
+                unresolved.update({int(row["id"]): str(error) for row in chunk})
+
+    if unresolved:
+        fallback_rows = [row for row in rows if int(row["id"]) in unresolved]
+        with ThreadPoolExecutor(max_workers=VERIFY_WORKERS) as executor:
+            futures = {executor.submit(fetch_last_commit, row): int(row["id"]) for row in fallback_rows}
+            for future in as_completed(futures):
+                candidate_id = futures[future]
+                try:
+                    _, committed_at = future.result()
+                    resolved[candidate_id] = committed_at
+                    unresolved.pop(candidate_id, None)
+                except Exception as error:
+                    unresolved[candidate_id] = str(error)
+    return resolved, unresolved
+
+
 def atom_updated_at(raw: bytes) -> str:
     match = ATOM_UPDATED_RE.search(raw)
     if match is None:
@@ -364,35 +466,74 @@ def atom_updated_at(raw: bytes) -> str:
     return match.group(1).decode("utf-8").strip()
 
 
+def date_range_status(updated_at: str, since: str, until: str | None = None) -> str:
+    updated = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+    lower_limit = datetime.fromisoformat(f"{since}T00:00:00+00:00")
+    upper_limit = (
+        datetime.fromisoformat(f"{until}T23:59:59+00:00")
+        if until
+        else datetime.now(timezone.utc) + timedelta(days=1)
+    )
+    if updated < lower_limit:
+        return "stale"
+    if updated > upper_limit:
+        return "too_new" if until else "future_dated"
+    return "eligible"
+
+
 def fetch_last_commit(row: sqlite3.Row) -> tuple[int, str]:
+    global ATOM_NEXT_REQUEST_AT, ATOM_BLOCKED_UNTIL
     repository = str(row["repository"])
     ref = quote(str(row["ref"]), safe="")
     path = quote(str(row["path"]), safe="/")
     url = f"https://github.com/{repository}/commits/{ref}/{path}.atom"
-    result = subprocess.run(
-        [
-            "curl", "--fail", "--location", "--silent", "--show-error",
-            "--max-time", "15", "--max-filesize", "64000", url,
-        ],
-        check=False,
-        capture_output=True,
-        timeout=20,
-    )
-    if result.returncode != 0:
+    for attempt in range(5):
+        with ATOM_RATE_LOCK:
+            now = time.monotonic()
+            request_at = max(now, ATOM_NEXT_REQUEST_AT, ATOM_BLOCKED_UNTIL)
+            ATOM_NEXT_REQUEST_AT = request_at + ATOM_MIN_INTERVAL
+        delay = request_at - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        result = subprocess.run(
+            [
+                "curl", "--fail", "--location", "--silent", "--show-error",
+                "--max-time", "15", "--max-filesize", "64000", url,
+            ],
+            check=False,
+            capture_output=True,
+            timeout=20,
+        )
+        if result.returncode == 0:
+            return int(row["id"]), atom_updated_at(result.stdout)
         detail = result.stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"commit feed failed ({result.returncode}): {detail[:500]}")
-    return int(row["id"]), atom_updated_at(result.stdout)
+        if "429" not in detail or attempt == 4:
+            raise RuntimeError(f"commit feed failed ({result.returncode}): {detail[:500]}")
+        with ATOM_RATE_LOCK:
+            ATOM_BLOCKED_UNTIL = max(ATOM_BLOCKED_UNTIL, time.monotonic() + 61)
+        log(
+            "warning",
+            "commit feed rate limited",
+            repository=repository,
+            path=str(row["path"]),
+            attempt=attempt + 1,
+            retryAfterSeconds=61,
+        )
+    raise RuntimeError("commit feed failed after retries")
 
 
 def verify_discovered(
     connection: sqlite3.Connection,
     client: GitHubClient,
     since: str,
+    until: str | None = None,
+    source_kind: str | None = None,
 ) -> int:
+    source_filter = candidate_source_filter(source_kind)
     rows = connection.execute(
-        """
+        f"""
         SELECT * FROM direct_candidates
-        WHERE since = ? AND status = 'discovered'
+        WHERE since = ? AND status = 'discovered' {source_filter}
         ORDER BY id LIMIT ?
         """,
         (since, GRAPHQL_BATCH_SIZE),
@@ -449,43 +590,33 @@ def verify_discovered(
         connection.commit()
 
     metadata_ready = connection.execute(
-        """
+        f"""
         SELECT * FROM direct_candidates
-        WHERE since = ? AND status = 'metadata_ready'
+        WHERE since = ? AND status = 'metadata_ready' {source_filter}
         ORDER BY id LIMIT ?
         """,
         (since, GRAPHQL_BATCH_SIZE),
     ).fetchall()
-    with ThreadPoolExecutor(max_workers=VERIFY_WORKERS) as executor:
-        futures = {executor.submit(fetch_last_commit, row): int(row["id"]) for row in metadata_ready}
-        for future in as_completed(futures):
-            candidate_id = futures[future]
-            try:
-                _, updated_at = future.result()
-                updated = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
-                threshold = datetime.fromisoformat(f"{since}T00:00:00+00:00")
-                future_limit = datetime.now(timezone.utc) + timedelta(days=1)
-                if updated > future_limit:
-                    status = "future_dated"
-                else:
-                    status = "eligible" if updated >= threshold else "stale"
-                connection.execute(
-                    """
-                    UPDATE direct_candidates
-                    SET status = ?, last_commit_at = ?, verified_at = ?, error = NULL
-                    WHERE id = ?
-                    """,
-                    (status, updated_at, now_tokyo(), candidate_id),
-                )
-            except Exception as error:
-                connection.execute(
-                    """
-                    UPDATE direct_candidates
-                    SET status = 'verification_error', error = ?, verified_at = ?
-                    WHERE id = ?
-                    """,
-                    (str(error)[:1000], now_tokyo(), candidate_id),
-                )
+    resolved, unresolved = fetch_last_commits(client, metadata_ready) if metadata_ready else ({}, {})
+    for candidate_id, updated_at in resolved.items():
+        status = date_range_status(updated_at, since, until)
+        connection.execute(
+            """
+            UPDATE direct_candidates
+            SET status = ?, last_commit_at = ?, verified_at = ?, error = NULL
+            WHERE id = ?
+            """,
+            (status, updated_at, now_tokyo(), candidate_id),
+        )
+    for candidate_id, error in unresolved.items():
+        connection.execute(
+            """
+            UPDATE direct_candidates
+            SET status = 'verification_error', error = ?, verified_at = ?
+            WHERE id = ?
+            """,
+            (error[:1000], now_tokyo(), candidate_id),
+        )
     connection.commit()
     return len(rows) + len(metadata_ready)
 
@@ -518,16 +649,21 @@ def analyze_eligible(
     analyzer: JapaneseMarkdownAnalyzer,
     client: GitHubClient,
     limit: int,
+    source_kind: str | None = None,
 ) -> tuple[int, int, int]:
+    outer_source_filter = candidate_source_filter(source_kind, "c")
+    inner_source_filter = candidate_source_filter(source_kind, "next")
     rows = connection.execute(
-        """
+        f"""
         SELECT c.* FROM direct_candidates c
         WHERE c.status = 'eligible'
+          {outer_source_filter}
           AND c.id = (
             SELECT MIN(next.id) FROM direct_candidates next
             WHERE next.repository = c.repository
               AND next.since = c.since
               AND next.status = 'eligible'
+              {inner_source_filter}
           )
           AND NOT EXISTS (
             SELECT 1 FROM direct_candidates done
@@ -614,6 +750,36 @@ def count_analyzed_repositories(connection: sqlite3.Connection, since: str) -> i
     return int(row["count"])
 
 
+def is_repository_search_query(query: str) -> bool:
+    return "in:readme" in query.lower()
+
+
+def candidate_source_filter(source_kind: str | None, alias: str | None = None) -> str:
+    if source_kind not in {None, "repository-readme", "code"}:
+        raise ValueError(f"Unknown source kind: {source_kind}")
+    if source_kind is None:
+        return ""
+    column = f"{alias}.search_query" if alias else "search_query"
+    operator = "LIKE" if source_kind == "repository-readme" else "NOT LIKE"
+    return f"AND {column} {operator} '%in:readme%'"
+
+
+def count_analyzed_repositories_by_source(
+    connection: sqlite3.Connection,
+    since: str,
+    source_kind: str,
+) -> int:
+    source_filter = candidate_source_filter(source_kind)
+    row = connection.execute(
+        f"""
+        SELECT COUNT(DISTINCT repository) AS count FROM direct_candidates
+        WHERE since = ? AND status = 'analyzed' {source_filter}
+        """,
+        (since,),
+    ).fetchone()
+    return int(row["count"])
+
+
 def next_unfinished_search(
     connection: sqlite3.Connection, max_pages: int, since: str
 ) -> tuple[str, int] | None:
@@ -631,8 +797,9 @@ def next_unfinished_repository_search(
     connection: sqlite3.Connection,
     since: str,
     max_pages: int,
+    until: str | None = None,
 ) -> tuple[str, int] | None:
-    for query, page in repository_search_plan(since, max_pages):
+    for query, page in repository_search_plan(since, max_pages, until):
         row = connection.execute(
             "SELECT 1 FROM direct_search_pages WHERE search_query = ? AND page = ? AND since = ?",
             (query, page, since),
@@ -647,7 +814,13 @@ def parse_args() -> argparse.Namespace:
         description="Discover Japanese Markdown directly with GitHub Code Search"
     )
     parser.add_argument("--target-repos", type=int, default=10_000)
+    parser.add_argument(
+        "--repository-target",
+        type=int,
+        help="Exact number of repositories sourced from repository README search",
+    )
     parser.add_argument("--since", default="2025-01-01")
+    parser.add_argument("--until")
     parser.add_argument("--max-search-pages", type=int, default=10)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     return parser.parse_args()
@@ -658,6 +831,11 @@ def reset_retryable_candidates(connection: sqlite3.Connection, since: str) -> No
         """
         UPDATE direct_candidates SET status = 'discovered', error = NULL
         WHERE since = ? AND status = 'verification_error'
+          AND (
+            error LIKE '%429%' OR error LIKE '%500%' OR error LIKE '%502%'
+            OR error LIKE '%503%' OR error LIKE '%504%' OR error LIKE '%timed out%'
+            OR error LIKE '%temporar%' OR error LIKE '%failed after retries%'
+          )
         """,
         (since,),
     )
@@ -671,8 +849,17 @@ def reset_retryable_candidates(connection: sqlite3.Connection, since: str) -> No
     connection.commit()
 
 
-def quarantine_future_candidates(connection: sqlite3.Connection, since: str) -> int:
-    limit = datetime.now(timezone.utc) + timedelta(days=1)
+def quarantine_out_of_range_candidates(
+    connection: sqlite3.Connection,
+    since: str,
+    until: str | None,
+) -> int:
+    lower_limit = datetime.fromisoformat(f"{since}T00:00:00+00:00")
+    upper_limit = (
+        datetime.fromisoformat(f"{until}T23:59:59+00:00")
+        if until
+        else datetime.now(timezone.utc) + timedelta(days=1)
+    )
     rows = connection.execute(
         """
         SELECT id, repository, path, last_commit_at FROM direct_candidates
@@ -680,15 +867,19 @@ def quarantine_future_candidates(connection: sqlite3.Connection, since: str) -> 
         """,
         (since,),
     ).fetchall()
-    future_rows = [
+    out_of_range_rows = [
         row
         for row in rows
-        if datetime.fromisoformat(str(row["last_commit_at"]).replace("Z", "+00:00")) > limit
+        if not lower_limit
+        <= datetime.fromisoformat(str(row["last_commit_at"]).replace("Z", "+00:00"))
+        <= upper_limit
     ]
-    for row in future_rows:
+    for row in out_of_range_rows:
+        updated = datetime.fromisoformat(str(row["last_commit_at"]).replace("Z", "+00:00"))
+        status = "stale" if updated < lower_limit else ("too_new" if until else "future_dated")
         connection.execute(
-            "UPDATE direct_candidates SET status = 'future_dated', error = ? WHERE id = ?",
-            ("Commit timestamp is more than one day in the future", row["id"]),
+            "UPDATE direct_candidates SET status = ?, error = ? WHERE id = ?",
+            (status, "Commit timestamp is outside the requested range", row["id"]),
         )
         connection.execute(
             """
@@ -703,29 +894,49 @@ def quarantine_future_candidates(connection: sqlite3.Connection, since: str) -> 
         "DELETE FROM repositories WHERE NOT EXISTS (SELECT 1 FROM documents WHERE repository_id = repositories.id)"
     )
     connection.commit()
-    return len(future_rows)
+    return len(out_of_range_rows)
 
 
 def main() -> int:
     args = parse_args()
     if args.target_repos < 1:
         raise SystemExit("--target-repos must be positive")
+    if args.repository_target is not None and not 0 <= args.repository_target <= args.target_repos:
+        raise SystemExit("--repository-target must be between 0 and --target-repos")
     if args.max_search_pages not in range(1, 11):
         raise SystemExit("--max-search-pages must be between 1 and 10")
     try:
-        datetime.strptime(args.since, "%Y-%m-%d")
+        since_date = datetime.strptime(args.since, "%Y-%m-%d")
+        until_date = datetime.strptime(args.until, "%Y-%m-%d") if args.until else None
     except ValueError as error:
-        raise SystemExit("--since must be YYYY-MM-DD") from error
+        raise SystemExit("--since and --until must be YYYY-MM-DD") from error
+    if until_date and until_date < since_date:
+        raise SystemExit("--until must not be earlier than --since")
 
     cleanup_logs()
     connection = open_database(args.db)
     reset_retryable_candidates(connection, args.since)
-    quarantined = quarantine_future_candidates(connection, args.since)
+    quarantined = quarantine_out_of_range_candidates(connection, args.since, args.until)
     if quarantined:
-        log("warning", "future-dated candidates quarantined", count=quarantined, since=args.since)
+        log(
+            "warning",
+            "out-of-range candidates quarantined",
+            count=quarantined,
+            since=args.since,
+            until=args.until,
+        )
     cursor = connection.execute(
         "INSERT INTO crawl_runs(source, query, since, status, started_at) VALUES (?, ?, ?, 'running', ?)",
-        ("github-code-search-direct", f"target={args.target_repos}", args.since, now_tokyo()),
+        (
+            "github-code-search-direct",
+            (
+                f"target={args.target_repos};"
+                f"repositoryTarget={args.repository_target if args.repository_target is not None else 'auto'};"
+                f"until={args.until or 'open'}"
+            ),
+            args.since,
+            now_tokyo(),
+        ),
     )
     run_id = int(cursor.lastrowid)
     connection.commit()
@@ -734,18 +945,35 @@ def main() -> int:
     documents_seen = 0
     documents_skipped = 0
 
+    def source_progress() -> tuple[str | None, int, bool]:
+        total = count_analyzed_repositories(connection, args.since)
+        if args.repository_target is None:
+            remaining = max(0, args.target_repos - total)
+            return None, remaining, remaining == 0
+        repository_count = count_analyzed_repositories_by_source(
+            connection, args.since, "repository-readme"
+        )
+        code_count = count_analyzed_repositories_by_source(connection, args.since, "code")
+        code_target = args.target_repos - args.repository_target
+        if repository_count < args.repository_target:
+            return "repository-readme", args.repository_target - repository_count, False
+        if code_count < code_target:
+            return "code", code_target - code_count, False
+        return "code", 0, True
+
     try:
-        while count_analyzed_repositories(connection, args.since) < args.target_repos:
+        source_kind, source_remaining, complete = source_progress()
+        while not complete:
             while True:
-                processed = verify_discovered(connection, client, args.since)
+                processed = verify_discovered(
+                    connection, client, args.since, args.until, source_kind
+                )
                 seen, analyzed, skipped = analyze_eligible(
                     connection,
                     analyzer,
                     client,
-                    min(
-                        ANALYZE_BATCH_SIZE,
-                        args.target_repos - count_analyzed_repositories(connection, args.since),
-                    ),
+                    min(ANALYZE_BATCH_SIZE, source_remaining),
+                    source_kind,
                 )
                 documents_seen += seen
                 documents_skipped += skipped
@@ -767,18 +995,24 @@ def main() -> int:
                         repositories=collected,
                         target=args.target_repos,
                     )
+                source_kind, source_remaining, complete = source_progress()
                 if processed == 0 and seen == 0:
                     break
-                if count_analyzed_repositories(connection, args.since) >= args.target_repos:
+                if complete:
                     break
-            if count_analyzed_repositories(connection, args.since) >= args.target_repos:
+            if complete:
                 break
 
-            shard = next_unfinished_repository_search(
-                connection, args.since, args.max_search_pages
-            )
-            search_kind = "repository-readme"
-            if shard is None:
+            shard = None
+            search_kind = source_kind or "repository-readme"
+            if source_kind != "code":
+                shard = next_unfinished_repository_search(
+                    connection, args.since, args.max_search_pages, args.until
+                )
+            if shard is None and source_kind != "repository-readme":
+                shard = next_unfinished_search(connection, args.max_search_pages, args.since)
+                search_kind = "code"
+            elif shard is None and source_kind is None:
                 shard = next_unfinished_search(connection, args.max_search_pages, args.since)
                 search_kind = "code"
             if shard is None:
@@ -823,24 +1057,28 @@ def main() -> int:
             )
 
         # Drain candidates already discovered by the last search page.
-        while count_analyzed_repositories(connection, args.since) < args.target_repos:
-            processed = verify_discovered(connection, client, args.since)
+        source_kind, source_remaining, complete = source_progress()
+        while not complete:
+            processed = verify_discovered(
+                connection, client, args.since, args.until, source_kind
+            )
             seen, _, skipped = analyze_eligible(
                 connection,
                 analyzer,
                 client,
-                min(
-                    ANALYZE_BATCH_SIZE,
-                    args.target_repos - count_analyzed_repositories(connection, args.since),
-                ),
+                min(ANALYZE_BATCH_SIZE, source_remaining),
+                source_kind,
             )
             documents_seen += seen
             documents_skipped += skipped
+            source_kind, source_remaining, complete = source_progress()
             if processed == 0 and seen == 0:
                 break
 
         collected = count_analyzed_repositories(connection, args.since)
-        status = "completed" if collected >= args.target_repos else "partial"
+        _, _, complete = source_progress()
+        status = "completed" if complete else "partial"
+        refresh_term_rankings(connection)
         update_run(
             connection,
             run_id,
@@ -858,6 +1096,7 @@ def main() -> int:
             "status": status,
             "repositoriesAnalyzed": collected,
             "targetRepositories": args.target_repos,
+            "repositoryTarget": args.repository_target,
             "documentsSeen": documents_seen,
             "documentsSkipped": documents_skipped,
         }

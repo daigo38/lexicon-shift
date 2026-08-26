@@ -22,6 +22,7 @@ from analyzer import AnalysisResult, JapaneseMarkdownAnalyzer
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = PROJECT_ROOT / "data" / "lexicon.sqlite"
 SCHEMA_PATH = PROJECT_ROOT / "db" / "schema.sql"
+TERM_RANKING_SQL_PATH = PROJECT_ROOT / "db" / "refresh_term_rankings.sql"
 CACHE_ROOT = PROJECT_ROOT / ".cache" / "repos"
 LOGS_DIR = PROJECT_ROOT / "logs"
 MAX_DOCUMENT_BYTES = 1_000_000
@@ -92,6 +93,15 @@ def open_database(path: Path) -> sqlite3.Connection:
     connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     connection.execute("PRAGMA busy_timeout = 5000")
     return connection
+
+
+def refresh_term_rankings(connection: sqlite3.Connection) -> None:
+    connection.commit()
+    try:
+        connection.executescript(TERM_RANKING_SQL_PATH.read_text(encoding="utf-8"))
+    except BaseException:
+        connection.rollback()
+        raise
 
 
 @dataclass(frozen=True)
@@ -474,6 +484,7 @@ def main() -> int:
             result = collect_remote(connection, analyzer, names, args.since, run_id)
         documents_seen, analyzed, skipped, errors = result
         status = "partial" if errors else "completed"
+        refresh_term_rankings(connection)
         update_run(
             connection,
             run_id,

@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "Japanese Markdown collection and lexical analysis worker"
 requires-python = ">=3.11"
 dependencies = [
+  "ginza>=5.2.0,<6",
+  "ja-ginza>=5.2.0,<6",
   "markdown-it-py>=3.0.0",
+  "spacy>=3.8.0,<4",
   "sudachidict-core>=20250515",
   "sudachipy>=0.6.10",
 ]

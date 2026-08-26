@@ -2,7 +2,9 @@
 
 2025年以降に変更された公開GitHubリポジトリのMarkdownを収集し、日本語本文から内容語を抽出してランキング表示するローカルWebアプリです。
 
-ランキングは標準で「その語が登場したリポジトリ数」順です。一つの巨大な文書やリポジトリに順位を左右されにくくしつつ、総出現回数・文書数も比較できます。ランキング語を開くと、集計元のリポジトリ、文書、周辺文、GitHub上の行番号へ遡れます。
+ランキングは標準で総出現回数順です。同じ文書内に複数回登場した場合も、その回数をすべて数えます。文書数・リポジトリ数順にも切り替えられ、ランキング語を開くと集計元のリポジトリ、文書、周辺文、GitHub上の行番号へ遡れます。
+
+画面では内容語の「単語」と、助詞・助動詞を含むSudachiの隣接2〜6トークンを数えた「連続表現」を切り替えられます。連続表現は句読点をまたがず、記号だけの列と内容語を含まない列を除外します。「ではない」「することができます」のような言い回しも集計対象です。
 
 ## 現在の集計仕様
 
@@ -73,6 +75,55 @@ bun run collect:direct --target-repos 10000 --since 2025-01-01
 ```
 
 このモードは各リポジトリから、Code Searchで直接発見できた日本語Markdownを代表文書として1件解析します。狙いは、リポジトリ間で語がどれほど普及しているかを調べることです。GitHub全域の全Markdownを完全列挙したコーパスではありません。Code Searchのレート上限は認証ユーザーで毎分10リクエストなので、候補探索には数十分以上を見込んでください。
+
+### 連続表現を再集計
+
+```bash
+bun run collect:phrases --since 2025-01-01
+```
+
+既存の直接探索コーパスからMarkdownを再取得し、2〜6トークンの連続表現を集計します。取得内容は文書ハッシュ単位で `.cache/phrases/` に保存されるため、候補の正確な再集計と用例抽出ではネットワークへ再アクセスせず、本文更新後に古いキャッシュも使い回しません。全表現をディスク上のSQLiteへ集約し、総出現回数が多い上位表現を保存します。同じ文書にしか現れない表現でも、繰り返された回数はすべて集計されます。
+
+### GiNZA文節を集計
+
+```bash
+bun run collect:ginza --since 2025-01-01 \
+  --repository-limit 8873 --code-limit 1127 \
+  --stored-phrases 50000 --processes 1
+```
+
+既存のMarkdownキャッシュをGiNZAで係り受け解析し、文節単位のランキングを作ります。結果は専用の `ginza_phrases` / `ginza_phrase_contexts` テーブルへ保存されるため、Sudachi Bの単語・連続表現ランキングには影響しません。文書ごとの解析結果は `.cache/ginza/` に保存され、処理を中断しても完了済み文書から再開します。GitHubからの再取得はありません。GiNZAのメモリ消費を抑えるため、4KB単位・単一プロセスでのみ実行し、ピークRSSが950MBを超えたバッチで停止します。
+
+### 2022〜2023年との比較
+
+期間コーパスは別DBへ収集し、現在のランキングへ混ぜません。
+
+```bash
+# 現行側も比較用の取得経路比率へ揃える
+bun run collect:direct --target-repos 10000 --repository-target 8873 \
+  --since 2025-01-01 --db data/lexicon.sqlite
+
+bun run collect:phrases --since 2025-01-01 \
+  --db data/lexicon.sqlite \
+  --repository-limit 8873 --code-limit 1127 \
+  --stored-phrases 50000
+
+# 旧年代は別DBへ保存
+bun run collect:direct --target-repos 10000 --repository-target 8873 \
+  --since 2022-01-01 --until 2023-12-31 \
+  --db data/lexicon-2022-2023.sqlite
+
+bun run collect:phrases --since 2022-01-01 \
+  --db data/lexicon-2022-2023.sqlite \
+  --repository-limit 8873 --code-limit 1127 \
+  --stored-phrases 50000
+
+bun run compare:phrases \
+  --new-db data/lexicon.sqlite \
+  --old-db data/lexicon-2022-2023.sqlite
+```
+
+期間指定では、現在も公開されているMarkdownのうち、ファイルの最新コミット日時が指定範囲内にあるものを対象にします。比較用コーパスは両年代とも、README検索由来8,873件・Code Search由来1,127件の同一構成に固定します。比較順位は新旧コーパスにおける総出現回数の単純な差です。同じ文書内の繰り返しもすべて数え、未然形・連用形で途切れた候補と、より長い表現にほぼ包含される短縮形を比較ランキングから除外します。
 
 ### 特定リポジトリ
 

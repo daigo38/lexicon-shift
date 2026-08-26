@@ -37,12 +37,141 @@ CREATE TABLE IF NOT EXISTS term_counts (
   PRIMARY KEY(document_id, term_key, pos)
 );
 
+CREATE TABLE IF NOT EXISTS term_rankings (
+  term_key TEXT NOT NULL,
+  display TEXT NOT NULL,
+  pos TEXT NOT NULL,
+  occurrences INTEGER NOT NULL,
+  documents INTEGER NOT NULL,
+  repositories INTEGER NOT NULL,
+  PRIMARY KEY(term_key, pos)
+);
+
+CREATE TABLE IF NOT EXISTS term_ranking_meta (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  source_rows INTEGER NOT NULL,
+  refreshed_at TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS mark_term_rankings_dirty_after_insert
+AFTER INSERT ON term_counts
+BEGIN
+  UPDATE term_ranking_meta SET source_rows = -1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS mark_term_rankings_dirty_after_update
+AFTER UPDATE ON term_counts
+BEGIN
+  UPDATE term_ranking_meta SET source_rows = -1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS mark_term_rankings_dirty_after_delete
+AFTER DELETE ON term_counts
+BEGIN
+  UPDATE term_ranking_meta SET source_rows = -1 WHERE id = 1;
+END;
+
 CREATE TABLE IF NOT EXISTS contexts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
   term_key TEXT NOT NULL,
   snippet TEXT NOT NULL,
   line_number INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS phrases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phrase_key TEXT NOT NULL,
+  display TEXT NOT NULL,
+  token_count INTEGER NOT NULL,
+  occurrences INTEGER NOT NULL,
+  documents INTEGER NOT NULL,
+  repositories INTEGER NOT NULL,
+  analyzed_at TEXT NOT NULL,
+  UNIQUE(phrase_key, token_count)
+);
+
+CREATE TABLE IF NOT EXISTS phrase_contexts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phrase_id INTEGER NOT NULL REFERENCES phrases(id) ON DELETE CASCADE,
+  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  snippet TEXT NOT NULL,
+  line_number INTEGER NOT NULL,
+  occurrences INTEGER NOT NULL,
+  UNIQUE(phrase_id, document_id)
+);
+
+CREATE TABLE IF NOT EXISTS phrase_analysis_meta (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  since TEXT NOT NULL,
+  documents_analyzed INTEGER NOT NULL,
+  candidate_phrases INTEGER NOT NULL,
+  stored_phrases INTEGER NOT NULL,
+  analyzed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ginza_phrases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phrase_key TEXT NOT NULL,
+  display TEXT NOT NULL,
+  token_count INTEGER NOT NULL,
+  occurrences INTEGER NOT NULL,
+  documents INTEGER NOT NULL,
+  repositories INTEGER NOT NULL,
+  analyzed_at TEXT NOT NULL,
+  UNIQUE(phrase_key, token_count)
+);
+
+CREATE TABLE IF NOT EXISTS ginza_phrase_contexts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phrase_id INTEGER NOT NULL REFERENCES ginza_phrases(id) ON DELETE CASCADE,
+  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  snippet TEXT NOT NULL,
+  line_number INTEGER NOT NULL,
+  occurrences INTEGER NOT NULL,
+  UNIQUE(phrase_id, document_id)
+);
+
+CREATE TABLE IF NOT EXISTS ginza_analysis_meta (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  since TEXT NOT NULL,
+  model TEXT NOT NULL,
+  documents_analyzed INTEGER NOT NULL,
+  candidate_phrases INTEGER NOT NULL,
+  stored_phrases INTEGER NOT NULL,
+  analyzed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS phrase_differences (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  direction TEXT NOT NULL,
+  rank INTEGER NOT NULL,
+  phrase_key TEXT NOT NULL,
+  display TEXT NOT NULL,
+  token_count INTEGER NOT NULL,
+  new_repositories INTEGER NOT NULL,
+  old_repositories INTEGER NOT NULL,
+  new_occurrences INTEGER NOT NULL DEFAULT 0,
+  old_occurrences INTEGER NOT NULL DEFAULT 0,
+  delta_occurrences INTEGER NOT NULL DEFAULT 0,
+  new_rate REAL NOT NULL,
+  old_rate REAL NOT NULL,
+  delta_points REAL NOT NULL,
+  lift REAL NOT NULL,
+  z_score REAL NOT NULL,
+  complete INTEGER NOT NULL,
+  closed INTEGER NOT NULL,
+  compared_at TEXT NOT NULL,
+  UNIQUE(direction, rank)
+);
+
+CREATE TABLE IF NOT EXISTS phrase_comparison_meta (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  new_documents INTEGER NOT NULL,
+  old_documents INTEGER NOT NULL,
+  new_phrases INTEGER NOT NULL,
+  old_phrases INTEGER NOT NULL,
+  compared_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS crawl_runs (
@@ -96,7 +225,20 @@ CREATE TABLE IF NOT EXISTS direct_search_pages (
 
 CREATE INDEX IF NOT EXISTS idx_documents_repository ON documents(repository_id);
 CREATE INDEX IF NOT EXISTS idx_term_counts_key ON term_counts(term_key);
+CREATE INDEX IF NOT EXISTS idx_term_rankings_repositories
+  ON term_rankings(repositories DESC, documents DESC, occurrences DESC, term_key ASC);
+CREATE INDEX IF NOT EXISTS idx_term_rankings_documents
+  ON term_rankings(documents DESC, repositories DESC, occurrences DESC, term_key ASC);
+CREATE INDEX IF NOT EXISTS idx_term_rankings_occurrences
+  ON term_rankings(occurrences DESC, documents DESC, repositories DESC, term_key ASC);
+CREATE INDEX IF NOT EXISTS idx_term_rankings_pos ON term_rankings(pos);
 CREATE INDEX IF NOT EXISTS idx_contexts_key ON contexts(term_key);
+CREATE INDEX IF NOT EXISTS idx_phrases_ranking ON phrases(repositories DESC, occurrences DESC);
+CREATE INDEX IF NOT EXISTS idx_phrase_contexts_phrase ON phrase_contexts(phrase_id);
+CREATE INDEX IF NOT EXISTS idx_ginza_phrases_ranking
+  ON ginza_phrases(repositories DESC, occurrences DESC);
+CREATE INDEX IF NOT EXISTS idx_ginza_phrase_contexts_phrase ON ginza_phrase_contexts(phrase_id);
+CREATE INDEX IF NOT EXISTS idx_phrase_differences_direction ON phrase_differences(direction, rank);
 CREATE INDEX IF NOT EXISTS idx_crawl_runs_started ON crawl_runs(started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_direct_candidates_status ON direct_candidates(since, status);
 CREATE INDEX IF NOT EXISTS idx_direct_candidates_repository ON direct_candidates(repository, since);

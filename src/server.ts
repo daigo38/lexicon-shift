@@ -44,11 +44,32 @@ app.get("/api/summary", (c) => {
     SELECT
       (SELECT COUNT(DISTINCT repository_id) FROM documents) AS repositories,
       (SELECT COUNT(*) FROM documents) AS documents,
-      (SELECT COUNT(DISTINCT term_key) FROM term_counts) AS terms,
-      (SELECT COALESCE(SUM(occurrences), 0) FROM term_counts) AS occurrences
+      (SELECT COUNT(DISTINCT term_key) FROM term_rankings) AS terms,
+      (SELECT COALESCE(SUM(occurrences), 0) FROM term_rankings) AS occurrences
+  `).get();
+  const phrases = db.query(`
+    SELECT
+      COALESCE((SELECT documents_analyzed FROM phrase_analysis_meta WHERE id = 1), 0) AS documents,
+      COALESCE((SELECT candidate_phrases FROM phrase_analysis_meta WHERE id = 1), 0) AS candidates,
+      COALESCE((SELECT stored_phrases FROM phrase_analysis_meta WHERE id = 1), 0) AS stored,
+      COALESCE((SELECT SUM(occurrences) FROM phrases), 0) AS occurrences
+  `).get();
+  const ginza = db.query(`
+    SELECT
+      COALESCE((SELECT documents_analyzed FROM ginza_analysis_meta WHERE id = 1), 0) AS documents,
+      COALESCE((SELECT candidate_phrases FROM ginza_analysis_meta WHERE id = 1), 0) AS candidates,
+      COALESCE((SELECT stored_phrases FROM ginza_analysis_meta WHERE id = 1), 0) AS stored,
+      COALESCE((SELECT SUM(occurrences) FROM ginza_phrases), 0) AS occurrences
+  `).get();
+  const differences = db.query(`
+    SELECT
+      COALESCE((SELECT old_documents FROM phrase_comparison_meta WHERE id = 1), 0) AS oldDocuments,
+      COALESCE((SELECT new_documents FROM phrase_comparison_meta WHERE id = 1), 0) AS newDocuments,
+      COALESCE((SELECT COUNT(*) FROM phrase_differences WHERE direction = 'increased'), 0) AS increased,
+      COALESCE((SELECT COUNT(*) FROM phrase_differences WHERE direction = 'decreased'), 0) AS decreased
   `).get();
   const lastRun = db.query("SELECT * FROM crawl_runs ORDER BY id DESC LIMIT 1").get();
-  return c.json({ totals, lastRun, job: getJobState() });
+  return c.json({ totals, analyses: { phrases, ginza, differences }, lastRun, job: getJobState() });
 });
 
 app.get("/api/terms", (c) => {
@@ -65,34 +86,25 @@ app.get("/api/terms", (c) => {
   const conditions: string[] = [];
   const params: Record<string, string | number> = { $limit: limit, $offset: offset };
   if (query) {
-    conditions.push("(tc.term_key LIKE $query OR tc.display LIKE $query)");
+    conditions.push("(term_key LIKE $query OR display LIKE $query)");
     params.$query = `%${query}%`;
   }
   if (pos) {
-    conditions.push("tc.pos = $pos");
+    conditions.push("pos = $pos");
     params.$pos = pos;
   }
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   const rows = db.query(`
     SELECT
-      tc.term_key AS termKey,
-      (
-        SELECT tc_display.display
-        FROM term_counts tc_display
-        WHERE tc_display.term_key = tc.term_key AND tc_display.pos = tc.pos
-        GROUP BY tc_display.display
-        ORDER BY SUM(tc_display.occurrences) DESC, tc_display.display ASC
-        LIMIT 1
-      ) AS display,
-      tc.pos,
-      SUM(tc.occurrences) AS occurrences,
-      COUNT(DISTINCT tc.document_id) AS documents,
-      COUNT(DISTINCT d.repository_id) AS repositories
-    FROM term_counts tc
-    JOIN documents d ON d.id = tc.document_id
+      term_key AS termKey,
+      display,
+      pos,
+      occurrences,
+      documents,
+      repositories
+    FROM term_rankings
     ${where}
-    GROUP BY tc.term_key, tc.pos
-    ORDER BY ${orderClause}, tc.term_key ASC
+    ORDER BY ${orderClause}, term_key ASC
     LIMIT $limit OFFSET $offset
   `).all(params);
   return c.json({ rows, sort, limit, offset });
@@ -102,23 +114,14 @@ app.get("/api/terms/:key", (c) => {
   const key = decodeURIComponent(c.req.param("key"));
   const summary = db.query(`
     SELECT
-      tc.term_key AS termKey,
-      (
-        SELECT tc_display.display
-        FROM term_counts tc_display
-        WHERE tc_display.term_key = tc.term_key AND tc_display.pos = tc.pos
-        GROUP BY tc_display.display
-        ORDER BY SUM(tc_display.occurrences) DESC, tc_display.display ASC
-        LIMIT 1
-      ) AS display,
-      tc.pos,
-      SUM(tc.occurrences) AS occurrences,
-      COUNT(DISTINCT tc.document_id) AS documents,
-      COUNT(DISTINCT d.repository_id) AS repositories
-    FROM term_counts tc
-    JOIN documents d ON d.id = tc.document_id
-    WHERE tc.term_key = $key
-    GROUP BY tc.term_key, tc.pos
+      term_key AS termKey,
+      display,
+      pos,
+      occurrences,
+      documents,
+      repositories
+    FROM term_rankings
+    WHERE term_key = $key
     ORDER BY occurrences DESC
   `).all({ $key: key });
   const contexts = db.query(`
@@ -141,6 +144,162 @@ app.get("/api/terms/:key", (c) => {
   `).all({ $key: key });
   if (!summary.length) return c.json({ error: "Term not found" }, 404);
   return c.json({ summary, contexts });
+});
+
+app.get("/api/phrases", (c) => {
+  const query = c.req.query("q")?.trim() ?? "";
+  const sort = rankingOrder(c.req.query("sort"));
+  const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 100), 1), 500);
+  const offset = Math.max(Number(c.req.query("offset") ?? 0), 0);
+  const orderClause = sort === "occurrences"
+    ? "occurrences DESC, documents DESC, repositories DESC"
+    : sort === "documents"
+      ? "documents DESC, repositories DESC, occurrences DESC"
+      : "repositories DESC, documents DESC, occurrences DESC";
+  const rows = db.query(`
+    SELECT
+      id,
+      phrase_key AS phraseKey,
+      display,
+      token_count AS tokenCount,
+      occurrences,
+      documents,
+      repositories
+    FROM phrases
+    WHERE ($query = '' OR phrase_key LIKE $like OR display LIKE $like)
+    ORDER BY ${orderClause}, phrase_key ASC, token_count ASC
+    LIMIT $limit OFFSET $offset
+  `).all({ $query: query, $like: `%${query}%`, $limit: limit, $offset: offset });
+  return c.json({ rows, sort, limit, offset });
+});
+
+app.get("/api/phrases/:id", (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id < 1) return c.json({ error: "Phrase not found" }, 404);
+  const summary = db.query(`
+    SELECT
+      id,
+      phrase_key AS phraseKey,
+      display,
+      token_count AS tokenCount,
+      occurrences,
+      documents,
+      repositories
+    FROM phrases WHERE id = $id
+  `).get({ $id: id });
+  if (!summary) return c.json({ error: "Phrase not found" }, 404);
+  const contexts = db.query(`
+    SELECT
+      pc.snippet,
+      pc.line_number AS lineNumber,
+      d.title,
+      d.path,
+      d.html_url AS documentUrl,
+      r.full_name AS repository,
+      r.html_url AS repositoryUrl,
+      pc.occurrences
+    FROM phrase_contexts pc
+    JOIN documents d ON d.id = pc.document_id
+    JOIN repositories r ON r.id = d.repository_id
+    WHERE pc.phrase_id = $id
+    ORDER BY pc.occurrences DESC, r.stars DESC
+    LIMIT 40
+  `).all({ $id: id });
+  return c.json({ summary, contexts });
+});
+
+app.get("/api/ginza-phrases", (c) => {
+  const query = c.req.query("q")?.trim() ?? "";
+  const sort = rankingOrder(c.req.query("sort"));
+  const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 100), 1), 500);
+  const offset = Math.max(Number(c.req.query("offset") ?? 0), 0);
+  const orderClause = sort === "occurrences"
+    ? "occurrences DESC, documents DESC, repositories DESC"
+    : sort === "documents"
+      ? "documents DESC, repositories DESC, occurrences DESC"
+      : "repositories DESC, documents DESC, occurrences DESC";
+  const rows = db.query(`
+    SELECT
+      id,
+      phrase_key AS phraseKey,
+      display,
+      token_count AS tokenCount,
+      occurrences,
+      documents,
+      repositories
+    FROM ginza_phrases
+    WHERE ($query = '' OR phrase_key LIKE $like OR display LIKE $like)
+    ORDER BY ${orderClause}, phrase_key ASC, token_count ASC
+    LIMIT $limit OFFSET $offset
+  `).all({ $query: query, $like: `%${query}%`, $limit: limit, $offset: offset });
+  return c.json({ rows, sort, limit, offset });
+});
+
+app.get("/api/ginza-phrases/:id", (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id < 1) return c.json({ error: "GiNZA phrase not found" }, 404);
+  const summary = db.query(`
+    SELECT
+      id,
+      phrase_key AS phraseKey,
+      display,
+      token_count AS tokenCount,
+      occurrences,
+      documents,
+      repositories
+    FROM ginza_phrases WHERE id = $id
+  `).get({ $id: id });
+  if (!summary) return c.json({ error: "GiNZA phrase not found" }, 404);
+  const contexts = db.query(`
+    SELECT
+      pc.snippet,
+      pc.line_number AS lineNumber,
+      d.title,
+      d.path,
+      d.html_url AS documentUrl,
+      r.full_name AS repository,
+      r.html_url AS repositoryUrl,
+      pc.occurrences
+    FROM ginza_phrase_contexts pc
+    JOIN documents d ON d.id = pc.document_id
+    JOIN repositories r ON r.id = d.repository_id
+    WHERE pc.phrase_id = $id
+    ORDER BY pc.occurrences DESC, r.stars DESC
+    LIMIT 40
+  `).all({ $id: id });
+  return c.json({ summary, contexts });
+});
+
+app.get("/api/phrase-differences", (c) => {
+  const direction = c.req.query("direction") === "decreased" ? "decreased" : "increased";
+  const query = c.req.query("q")?.trim() ?? "";
+  const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 100), 1), 500);
+  const offset = Math.max(Number(c.req.query("offset") ?? 0), 0);
+  const rows = db.query(`
+    SELECT
+      pd.rank,
+      pd.display,
+      pd.token_count AS tokenCount,
+      pd.new_occurrences AS newOccurrences,
+      pd.old_occurrences AS oldOccurrences,
+      pd.delta_occurrences AS deltaOccurrences,
+      p.id AS phraseId
+    FROM phrase_differences pd
+    LEFT JOIN phrases p
+      ON p.phrase_key = pd.phrase_key AND p.token_count = pd.token_count
+    WHERE pd.direction = $direction
+      AND ($query = '' OR pd.phrase_key LIKE $like OR pd.display LIKE $like)
+    ORDER BY pd.rank
+    LIMIT $limit OFFSET $offset
+  `).all({ $direction: direction, $query: query, $like: `%${query}%`, $limit: limit, $offset: offset });
+  const count = db.query(`
+    SELECT COUNT(*) AS total
+    FROM phrase_differences
+    WHERE direction = $direction
+      AND ($query = '' OR phrase_key LIKE $like OR display LIKE $like)
+  `).get({ $direction: direction, $query: query, $like: `%${query}%` }) as { total: number };
+  const meta = db.query("SELECT * FROM phrase_comparison_meta WHERE id = 1").get();
+  return c.json({ rows, direction, query, limit, offset, total: count.total, meta });
 });
 
 app.get("/api/repositories", (c) => {
