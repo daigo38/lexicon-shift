@@ -31,16 +31,18 @@ bun run dev
 - そのファイルの最新コミット日時が `--since`〜`--until` の範囲にあるものだけを採用する。過去リビジョンは数えず、現行版1件を1文書として数える。
 - markdown-it-py（commonmark）でインラインの text ノードだけを取り出す。コードブロック、インラインコード、生HTML、画像は本文に入らない。リンクの表示文字列は本文に入り、URL文字列は空白に置換する。改行は空白に潰し、NFKC正規化する。
 
-段落 *b* ごとの採否と、文書のスコア：
+段落 $b$ について、$\mathrm{ja}(b)$ を U+3040–30FF・U+3400–9FFF（ひらがな・カタカナ・漢字）の文字数、$\mathrm{lat}(b)$ を `[A-Za-z]` の文字数とすると、
 
+```math
+\mathrm{score}(b) = \frac{\mathrm{ja}(b)}{\mathrm{ja}(b) + \mathrm{lat}(b)} \quad (\text{分母が } 0 \text{ なら } 0)
 ```
-ja(b)    = U+3040–30FF, U+3400–9FFF（ひらがな・カタカナ・漢字）の文字数
-lat(b)   = [A-Za-z] の文字数
-score(b) = ja(b) / (ja(b) + lat(b))          # 分母が0なら 0
 
-段落を採用   ⇔ ja(b) >= 4 かつ score(b) >= 0.10
-文書を採用   ⇔ Σ ja(採用段落) >= 12
-japanese_score(文書) = Σ ja(採用段落) / Σ (ja + lat)(採用段落)
+段落を採用するのは $\mathrm{ja}(b) \ge 4$ かつ $\mathrm{score}(b) \ge 0.10$ のときです。採用した段落の集合を $B$ として、文書を採用する条件と、保存する文書スコアは次のとおりです。
+
+```math
+\sum_{b \in B} \mathrm{ja}(b) \ge 12
+\qquad
+\mathrm{japanese\_score} = \frac{\sum_{b \in B} \mathrm{ja}(b)}{\sum_{b \in B} \bigl(\mathrm{ja}(b) + \mathrm{lat}(b)\bigr)}
 ```
 
 日本語段落だけを解析するため、日本語文中の `GitHub` や `TypeScript` は残り、英語だけの段落は落ちます。
@@ -50,14 +52,21 @@ japanese_score(文書) = Σ ja(採用段落) / Σ (ja + lat)(採用段落)
 Sudachi Bモードで分割し、名詞・動詞・形容詞・副詞だけを残します。除外するのは、数詞・助動詞語幹、`analyzer.py` の `STOP_TERMS`（「する」「こと」「必要」など約70語）、記号のみ・数字のみの表層、ひらがな1文字。1段落が40,000バイトを超える場合は句読点位置で分割してから解析します。
 
 ```
-key          = NFKC(正規形)                  # ラテン文字を含む語は casefold
-display      = その (key, 品詞) で最も出現の多かった表層（同数なら辞書順）
-occurrences  = Σ_文書 その文書での出現回数    # 同一文書内の繰り返しも全部数える
-documents    = 出現した文書数
-repositories = 出現した文書を持つリポジトリ数（DISTINCT）
+key     = NFKC(正規形)                  # ラテン文字を含む語は casefold
+display = その (key, 品詞) で最も出現の多かった表層（同数なら辞書順）
 ```
 
-活用形と表記揺れはSudachiの正規形に統合され、表示だけ代表表層に戻ります。用例は1文書あたり最大3件を保存し、詳細画面では出現回数の多い文書順に最大40件表示します。
+全文書の集合を $D$、語 $t$ の文書 $d$ 内での出現回数を $\mathrm{count}(t,d)$、$d$ を持つリポジトリを $\mathrm{repo}(d)$ とすると、
+
+```math
+\begin{aligned}
+\mathrm{occurrences}(t)  &= \sum_{d \in D} \mathrm{count}(t, d) \\
+\mathrm{documents}(t)    &= \bigl| \{\, d \in D : \mathrm{count}(t, d) > 0 \,\} \bigr| \\
+\mathrm{repositories}(t) &= \bigl| \{\, \mathrm{repo}(d) : d \in D,\ \mathrm{count}(t, d) > 0 \,\} \bigr|
+\end{aligned}
+```
+
+同一文書内の繰り返しも `occurrences` にすべて加算されます。活用形と表記揺れはSudachiの正規形へ統合したうえで、表示だけ代表表層に戻します。用例の保存は1文書あたり最大3件、詳細画面での表示は出現回数の多い文書順に最大40件。
 
 集計対象はDB内の全文書です（下の連続表現・文節は10,000件のサブセットのみ）。
 
@@ -66,17 +75,24 @@ repositories = 出現した文書を持つリポジトリ数（DISTINCT）
 採用した日本語段落をSudachi Bで分割し、補助記号・空白で区切られる連続トークン列を作ります。その中の長さ n = 2..6 の全部分列が候補です（句読点をまたがない）。助詞・助動詞を含んでよいので「ではない」「することができます」も候補になります。
 
 ```
-候補にする   ⇔ 内容語（名詞・動詞・形容詞・副詞）を1つ以上含む
-             かつ 表示文字列が 3〜120文字
-key          = NFKC(表示文字列)               # ラテン文字を含む場合は casefold
-identity     = (key, トークン数)              # 同じ文字列でも分割数が違えば別項目
-
-occurrences        = Σ_文書 出現回数
-documents          = repositories             # 1リポジトリ1文書に制限しているため常に一致
-candidate_phrases  = ユニーク候補数
-total_occurrences  = Σ 全候補の出現回数        # 年代比較の分母になる値
-保存対象           = occurrences 降順で上位 --stored-phrases 件（既定5,000／実運用50,000）
+候補にする ⇔ 内容語（名詞・動詞・形容詞・副詞）を1つ以上含む
+           かつ 表示文字列が 3〜120文字
+key        = NFKC(表示文字列)               # ラテン文字を含む場合は casefold
+identity   = (key, トークン数)              # 同じ文字列でも分割数が違えば別項目
+保存対象   = occurrences 降順で上位 --stored-phrases 件（既定5,000／実運用50,000）
 ```
+
+候補表現の全体を $P$、解析対象の文書集合を $D$ とすると、
+
+```math
+\begin{aligned}
+\mathrm{occurrences}(p)     &= \sum_{d \in D} \mathrm{count}(p, d) \\
+\mathrm{candidate\_phrases} &= |P| \\
+\mathrm{total\_occurrences} &= \sum_{p \in P} \mathrm{occurrences}(p) \quad (\text{年代比較の分母})
+\end{aligned}
+```
+
+`total_occurrences` は候補全体の合計で、保存対象の上位N件に絞る前の値です。`documents` と `repositories` は、1リポジトリ1文書に制限しているため常に一致します。
 
 用例は1表現あたり最大3文書、1文書につき1スニペット。
 
@@ -99,11 +115,14 @@ documents    = repositories                   # 出現した文書数＝リポ�
 
 新旧2つのDBの `phrases` を突き合わせます。順位はコーパス内の構成比の倍率で決めます。生の出現回数差は補助情報として保存するだけです。
 
-```
-new_share   = max(new_occurrences, 1) / new_total_occurrences   # 分母は候補全体の総出現数
-old_share   = max(old_occurrences, 1) / old_total_occurrences
-share_ratio = new_share / old_share
-share_delta = new_share - old_share
+```math
+\begin{aligned}
+\mathrm{new\_share}(p)   &= \frac{\max\bigl(\mathrm{new\_occurrences}(p),\ 1\bigr)}{\mathrm{new\_total\_occurrences}} \\[4pt]
+\mathrm{old\_share}(p)   &= \frac{\max\bigl(\mathrm{old\_occurrences}(p),\ 1\bigr)}{\mathrm{old\_total\_occurrences}} \\[4pt]
+\mathrm{share\_ratio}(p) &= \frac{\mathrm{new\_share}(p)}{\mathrm{old\_share}(p)}
+\qquad
+\mathrm{share\_delta}(p) = \mathrm{new\_share}(p) - \mathrm{old\_share}(p)
+\end{aligned}
 ```
 
 `max(occurrences, 1)` により、片方が0回でも倍率を計算できます。コーパス総量が同じなら 100→5,000回は50倍、10,000→15,000回は1.5倍で、前者が上位に来ます。
@@ -122,8 +141,12 @@ complete   : 末尾が助詞なら不採用（「として」「について」�
              「において」「に対して」「に関して」「を通じて」「を使って」「を用いて」は例外的に採用）
              末尾が動詞・形容詞・助動詞の未然形／連用形なら不採用
              「ではない」「ではなく」「ではありません」は常に採用
-closed     : 3トークン以上の表現 L の部分列 S（長さ2〜len(L)-1）について
-             occ(L) >= 0.9 × occ(S) なら S を除外（長い表現にほぼ包含される短縮形を落とす）
+```
+
+`closed` は、長い表現にほぼ包含される短縮形を落とす判定です。3トークン以上の表現 $L$ と、その部分列 $S$（長さ $2 \le |S| \le |L| - 1$）について、次を満たす $S$ をランキングから除外します。
+
+```math
+\mathrm{occ}(L) \ge 0.9 \times \mathrm{occ}(S)
 ```
 
 `phrase_differences` には出現率ベースの補助列（`new_rate` = 出現リポジトリ数／文書数、`old_rate`、`delta_points`、`lift`、`z_score`）も残りますが、順位付けにもUI表示にも使っていません。
