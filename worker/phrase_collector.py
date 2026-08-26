@@ -139,7 +139,7 @@ def aggregate_phrases(
     since: str,
     stored_phrases: int,
     aggregate_db: Path | None = None,
-) -> tuple[int, list[tuple[str, int, int, int, int]], int, int]:
+) -> tuple[int, int, list[tuple[str, int, int, int, int]], int, int]:
     repository_ids = [int(row["repository_id"]) for row in rows]
     if len(repository_ids) != len(set(repository_ids)):
         raise RuntimeError("Phrase corpus must contain at most one document per repository")
@@ -205,7 +205,9 @@ def aggregate_phrases(
                 flush=True,
             )
 
-        candidate_count = int(connection.execute("SELECT COUNT(*) FROM stats").fetchone()[0])
+        candidate_count, total_occurrences = connection.execute(
+            "SELECT COUNT(*), COALESCE(SUM(occurrences), 0) FROM stats"
+        ).fetchone()
         ranked = [
             (
                 str(key), int(token_count), int(occurrences),
@@ -223,7 +225,7 @@ def aggregate_phrases(
                 (stored_phrases,),
             )
         ]
-        return candidate_count, ranked, analyzed, failures
+        return int(candidate_count), int(total_occurrences), ranked, analyzed, failures
     finally:
         connection.close()
 
@@ -307,11 +309,20 @@ def persist_results(
     since: str,
     analyzed_documents: int,
     candidate_count: int,
+    total_occurrences: int,
     displays: dict[tuple[str, int], Counter[str]],
     contexts: dict[tuple[str, int], list[tuple[int, str, int, int]]],
     ranked: list[tuple[str, int, int, int, int]],
 ) -> list[dict[str, Any]]:
     analyzed_at = now_tokyo()
+    meta_columns = {
+        str(row[1]) for row in connection.execute("PRAGMA table_info(phrase_analysis_meta)")
+    }
+    if "total_occurrences" not in meta_columns:
+        connection.execute(
+            "ALTER TABLE phrase_analysis_meta "
+            "ADD COLUMN total_occurrences INTEGER NOT NULL DEFAULT 0"
+        )
     connection.execute("BEGIN IMMEDIATE")
     try:
         connection.execute("DELETE FROM phrase_contexts")
@@ -352,16 +363,21 @@ def persist_results(
         connection.execute(
             """
             INSERT INTO phrase_analysis_meta(
-              id, since, documents_analyzed, candidate_phrases, stored_phrases, analyzed_at
-            ) VALUES (1, ?, ?, ?, ?, ?)
+              id, since, documents_analyzed, candidate_phrases, stored_phrases,
+              total_occurrences, analyzed_at
+            ) VALUES (1, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               since=excluded.since,
               documents_analyzed=excluded.documents_analyzed,
               candidate_phrases=excluded.candidate_phrases,
               stored_phrases=excluded.stored_phrases,
+              total_occurrences=excluded.total_occurrences,
               analyzed_at=excluded.analyzed_at
             """,
-            (since, analyzed_documents, candidate_count, len(ranked), analyzed_at),
+            (
+                since, analyzed_documents, candidate_count, len(ranked),
+                total_occurrences, analyzed_at,
+            ),
         )
         connection.commit()
     except BaseException:
@@ -404,7 +420,7 @@ def main() -> int:
         if not rows:
             raise SystemExit("No analyzed direct-corpus documents found")
         analyzer = JapaneseMarkdownAnalyzer()
-        candidate_count, ranked, analyzed, failures = aggregate_phrases(
+        candidate_count, total_occurrences, ranked, analyzed, failures = aggregate_phrases(
             rows,
             analyzer,
             args.db,
@@ -418,6 +434,7 @@ def main() -> int:
             args.since,
             analyzed,
             candidate_count,
+            total_occurrences,
             displays,
             contexts,
             ranked,
@@ -427,6 +444,7 @@ def main() -> int:
             "documentsAnalyzed": analyzed,
             "downloadFailures": failures,
             "candidatePhrases": candidate_count,
+            "totalOccurrences": total_occurrences,
             "storedPhrases": len(ranked),
             "top100": top,
         }

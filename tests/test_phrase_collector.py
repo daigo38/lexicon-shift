@@ -69,7 +69,7 @@ class PhraseCollectorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch(
             "phrase_collector.load_batch", return_value=(contents, 0)
         ):
-            candidates, ranked, analyzed, failures = aggregate_phrases(
+            candidates, total_occurrences, ranked, analyzed, failures = aggregate_phrases(
                 rows,
                 JapaneseMarkdownAnalyzer(),
                 Path(directory) / "corpus.sqlite",
@@ -82,6 +82,7 @@ class PhraseCollectorTest(unittest.TestCase):
         self.assertGreater(candidates, 0)
         self.assertEqual(analyzed, 2)
         self.assertEqual(failures, 0)
+        self.assertGreater(total_occurrences, 0)
         self.assertEqual(repeated[2], 2)
         self.assertEqual(repeated[3], 1)
 

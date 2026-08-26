@@ -35,6 +35,10 @@ type PhraseDifference = {
   newOccurrences: number;
   oldOccurrences: number;
   deltaOccurrences: number;
+  newShare: number;
+  oldShare: number;
+  shareRatio: number | null;
+  shareDelta: number;
   phraseId?: number;
 };
 type UsageContext = {
@@ -131,10 +135,10 @@ function escapeHtml(value: string): string {
   })[character] ?? character);
 }
 
-function occurrenceRatio(newOccurrences: number, oldOccurrences: number): string {
-  if (oldOccurrences === 0) return newOccurrences === 0 ? "—" : "新規";
-  const ratio = newOccurrences / oldOccurrences;
-  const digits = ratio >= 100 ? 0 : ratio >= 10 ? 1 : 2;
+function formatShareRatio(ratio: number | null): string {
+  if (ratio === null) return "—";
+  const digits = ratio >= 100 ? 0 : ratio >= 10 ? 1 : ratio >= 0.1 ? 2
+    : ratio >= 0.01 ? 3 : ratio >= 0.001 ? 4 : 5;
   return `${ratio.toFixed(digits)}倍`;
 }
 
@@ -254,24 +258,32 @@ function differenceSnapshot(
       pagination: { offset, limit, total },
     };
   }
-  const max = Math.max(...rows.map((item) => Math.abs(item.deltaOccurrences)), 1);
+  const changeScores = rows.map((item) => {
+    if (item.shareRatio === null || item.shareRatio === 0) return Number.POSITIVE_INFINITY;
+    return Math.abs(Math.log2(item.shareRatio));
+  });
+  const finiteMax = Math.max(...changeScores.filter(Number.isFinite), 1);
   return {
     resultCount: `${number.format(offset + 1)}–${number.format(offset + rows.length)} / ${number.format(total)}表現`,
-    html: rows.map((item) => `
-      <button class="rank-row" type="button" ${item.phraseId ? `data-key="${item.phraseId}" data-mode="phrases"` : ""}>
-        <span class="rank-term">
-          <span class="rank-number">${String(item.rank).padStart(2, "0")}</span>
-          <span class="term-stack"><strong>${escapeHtml(item.display)}</strong><i style="--bar:${Math.max(2, Math.abs(item.deltaOccurrences) / max * 100)}%"></i></span>
-        </span>
-        <span><em class="pos-tag">${item.tokenCount}トークン</em></span>
-        <span class="numeric">${number.format(item.oldOccurrences)}</span>
-        <span class="numeric">${number.format(item.newOccurrences)}</span>
-        <span class="numeric primary-value difference-value">
-          <strong>${item.deltaOccurrences > 0 ? "+" : ""}${number.format(item.deltaOccurrences)}</strong>
-          <small>${occurrenceRatio(item.newOccurrences, item.oldOccurrences)}</small>
-        </span>
-      </button>
-    `).join(""),
+    html: rows.map((item, index) => {
+      const score = changeScores[index] ?? finiteMax;
+      const bar = (Number.isFinite(score) ? score : finiteMax) / finiteMax * 100;
+      return `
+        <button class="rank-row" type="button" ${item.phraseId ? `data-key="${item.phraseId}" data-mode="phrases"` : ""}>
+          <span class="rank-term">
+            <span class="rank-number">${String(item.rank).padStart(2, "0")}</span>
+            <span class="term-stack"><strong>${escapeHtml(item.display)}</strong><i style="--bar:${Math.max(2, bar)}%"></i></span>
+          </span>
+          <span><em class="pos-tag">${item.tokenCount}トークン</em></span>
+          <span class="numeric">${number.format(item.oldOccurrences)}</span>
+          <span class="numeric">${number.format(item.newOccurrences)}</span>
+          <span class="numeric primary-value difference-value">
+            <strong>${formatShareRatio(item.shareRatio)}</strong>
+            <small>${item.deltaOccurrences > 0 ? "+" : ""}${number.format(item.deltaOccurrences)}回</small>
+          </span>
+        </button>
+      `;
+    }).join(""),
     pagination: { offset, limit, total },
   };
 }
@@ -460,7 +472,7 @@ function updateInterface(): void {
   differenceFilter.hidden = !isDifference;
   methodNote.hidden = mode === "terms";
   methodNote.textContent = isDifference
-    ? "Sudachi B · 2〜6連続トークンを、出現回数の差と旧年代比で比較"
+    ? "Sudachi B · 2〜6連続トークンを、コーパス内構成比の倍率で比較"
     : isGinza
       ? "GiNZA · 係り受け解析による文節"
       : "Sudachi B · 2〜6連続トークン";
@@ -468,7 +480,7 @@ function updateInterface(): void {
   sortLabel.textContent = sortLabels[state.sort];
   pathPurpose.textContent = isDifference ? "年代比較" : "頻出ランキング";
   pathUnit.textContent = isDifference ? "連続表現" : isGinza ? "文節" : isPhrase ? "連続表現" : "単語";
-  pathMetric.textContent = isDifference ? "出現回数の差" : sortLabels[state.sort];
+  pathMetric.textContent = isDifference ? "構成比の倍率" : sortLabels[state.sort];
 
   scopeLabel.textContent = isDifference ? "比較期間" : "対象期間";
   scopeValue.textContent = isDifference ? "2022–2023 → 2025+" : "2025年以降";
@@ -483,10 +495,10 @@ function updateInterface(): void {
     : "2025年以降に変更された公開Markdown";
 
   summaryTitle.textContent = isDifference
-    ? "表現の増減を出現回数で比べる"
+    ? "表現の増減をコーパス内の割合で比べる"
     : "実際に使われた回数を基準に読む";
   summaryDescription.textContent = isDifference
-    ? "文書内の繰り返しも数え、総出現回数の差と2022–23年を1とした倍率を表示します。"
+    ? "各年代の全連続表現に占める構成比を求め、2022–23年を1とした倍率で順位付けします。0回は倍率計算上1回として扱い、生の出現差も併記します。"
     : `同じ文書内の繰り返しも一回ずつ数え、${sortLabels[state.sort]}が多い順に表示します。`;
 
   rankingLabel.textContent = isDifference
@@ -495,7 +507,7 @@ function updateInterface(): void {
   metaLabel.textContent = isGinza ? "構成" : isPhrase || isDifference ? "長さ" : "品詞";
   thirdLabel.textContent = isDifference ? "2022–23 出現" : "出現";
   fourthLabel.textContent = isDifference ? "2025+ 出現" : "文書";
-  fifthLabel.textContent = isDifference ? "出現差・倍率" : "リポジトリ";
+  fifthLabel.textContent = isDifference ? "構成比倍率・出現差" : "リポジトリ";
   searchInput.placeholder = isDifference
     ? "年代差分から表現を検索"
     : isGinza ? "文節を検索" : isPhrase ? "連続表現を検索" : "単語を検索";

@@ -52,6 +52,10 @@ class Difference:
     new_occurrences: int
     old_occurrences: int
     delta_occurrences: int
+    new_share: float
+    old_share: float
+    share_ratio: float | None
+    share_delta: float
     new_rate: float
     old_rate: float
     delta_points: float
@@ -75,19 +79,23 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def load_corpus(path: Path) -> tuple[int, dict[tuple[str, int], PhraseStat]]:
+def load_corpus(path: Path) -> tuple[int, int, dict[tuple[str, int], PhraseStat]]:
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
     try:
         meta = connection.execute(
-            "SELECT documents_analyzed FROM phrase_analysis_meta WHERE id = 1"
+            "SELECT documents_analyzed, total_occurrences "
+            "FROM phrase_analysis_meta WHERE id = 1"
         ).fetchone()
         if meta is None:
             raise RuntimeError(f"Phrase analysis metadata is missing: {path}")
+        total_occurrences = int(meta["total_occurrences"])
+        if total_occurrences <= 0:
+            raise RuntimeError(f"Total phrase occurrences are missing: {path}")
         rows = connection.execute(
             "SELECT phrase_key, display, token_count, repositories, occurrences FROM phrases"
         ).fetchall()
-        return int(meta["documents_analyzed"]), {
+        return int(meta["documents_analyzed"]), total_occurrences, {
             (str(row["phrase_key"]), int(row["token_count"])): PhraseStat(
                 key=str(row["phrase_key"]),
                 display=str(row["display"]),
@@ -146,6 +154,8 @@ def difference(
     old: PhraseStat | None,
     new_documents: int,
     old_documents: int,
+    new_total_occurrences: int,
+    old_total_occurrences: int,
     complete: bool,
     closed: bool,
 ) -> Difference:
@@ -159,6 +169,10 @@ def difference(
     ) if 0 < pooled < 1 else 0.0
     smoothed_new = (new_repositories + 0.5) / (new_documents + 1)
     smoothed_old = (old_repositories + 0.5) / (old_documents + 1)
+    new_occurrences = new.occurrences if new else 0
+    old_occurrences = old.occurrences if old else 0
+    new_share = max(new_occurrences, 1) / new_total_occurrences
+    old_share = max(old_occurrences, 1) / old_total_occurrences
     primary = new or old
     assert primary is not None
     return Difference(
@@ -167,9 +181,13 @@ def difference(
         token_count=identity[1],
         new_repositories=new_repositories,
         old_repositories=old_repositories,
-        new_occurrences=new.occurrences if new else 0,
-        old_occurrences=old.occurrences if old else 0,
-        delta_occurrences=(new.occurrences if new else 0) - (old.occurrences if old else 0),
+        new_occurrences=new_occurrences,
+        old_occurrences=old_occurrences,
+        delta_occurrences=new_occurrences - old_occurrences,
+        new_share=new_share,
+        old_share=old_share,
+        share_ratio=new_share / old_share,
+        share_delta=new_share - old_share,
         new_rate=new_rate,
         old_rate=old_rate,
         delta_points=(new_rate - old_rate) * 100,
@@ -184,6 +202,29 @@ def serialize(item: Difference, rank: int) -> dict[str, Any]:
     result = asdict(item)
     result["rank"] = rank
     return result
+
+
+def increased_rank_key(item: Difference) -> tuple[float, float, str, int]:
+    return (
+        -(item.share_ratio or 0),
+        -item.new_share,
+        item.phrase_key,
+        item.token_count,
+    )
+
+
+def decreased_rank_key(item: Difference) -> tuple[float, float, str, int]:
+    return (
+        item.share_ratio if item.share_ratio is not None else math.inf,
+        -item.old_share,
+        item.phrase_key,
+        item.token_count,
+    )
+
+
+def overall_change_key(item: Difference) -> tuple[float, str, int]:
+    strength = max(item.share_ratio or 0, 1 / (item.share_ratio or math.inf))
+    return (-strength, item.phrase_key, item.token_count)
 
 
 def rank_corpus(
@@ -224,6 +265,8 @@ def persist(
     old_documents: int,
     new_phrases: int,
     old_phrases: int,
+    new_total_occurrences: int,
+    old_total_occurrences: int,
     increased: list[Difference],
     decreased: list[Difference],
 ) -> None:
@@ -232,10 +275,27 @@ def persist(
     existing_columns = {
         str(row[1]) for row in connection.execute("PRAGMA table_info(phrase_differences)")
     }
-    for name in ("new_occurrences", "old_occurrences", "delta_occurrences"):
+    integer_columns = ("new_occurrences", "old_occurrences", "delta_occurrences")
+    for name in integer_columns:
         if name not in existing_columns:
             connection.execute(
                 f"ALTER TABLE phrase_differences ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0"
+            )
+    real_columns = ("new_share", "old_share", "share_delta")
+    for name in real_columns:
+        if name not in existing_columns:
+            connection.execute(
+                f"ALTER TABLE phrase_differences ADD COLUMN {name} REAL NOT NULL DEFAULT 0"
+            )
+    if "share_ratio" not in existing_columns:
+        connection.execute("ALTER TABLE phrase_differences ADD COLUMN share_ratio REAL")
+    comparison_columns = {
+        str(row[1]) for row in connection.execute("PRAGMA table_info(phrase_comparison_meta)")
+    }
+    for name in ("new_total_occurrences", "old_total_occurrences"):
+        if name not in comparison_columns:
+            connection.execute(
+                f"ALTER TABLE phrase_comparison_meta ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0"
             )
     compared_at = now_tokyo()
     connection.execute("BEGIN IMMEDIATE")
@@ -249,14 +309,16 @@ def persist(
                       direction, rank, phrase_key, display, token_count,
                       new_repositories, old_repositories,
                       new_occurrences, old_occurrences, delta_occurrences,
+                      new_share, old_share, share_ratio, share_delta,
                       new_rate, old_rate,
                       delta_points, lift, z_score, complete, closed, compared_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         direction, rank, item.phrase_key, item.display, item.token_count,
                         item.new_repositories, item.old_repositories,
                         item.new_occurrences, item.old_occurrences, item.delta_occurrences,
+                        item.new_share, item.old_share, item.share_ratio, item.share_delta,
                         item.new_rate, item.old_rate,
                         item.delta_points, item.lift, item.z_score,
                         int(item.complete), int(item.closed), compared_at,
@@ -265,16 +327,22 @@ def persist(
         connection.execute(
             """
             INSERT INTO phrase_comparison_meta(
-              id, new_documents, old_documents, new_phrases, old_phrases, compared_at
-            ) VALUES (1, ?, ?, ?, ?, ?)
+              id, new_documents, old_documents, new_phrases, old_phrases,
+              new_total_occurrences, old_total_occurrences, compared_at
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               new_documents=excluded.new_documents,
               old_documents=excluded.old_documents,
               new_phrases=excluded.new_phrases,
               old_phrases=excluded.old_phrases,
+              new_total_occurrences=excluded.new_total_occurrences,
+              old_total_occurrences=excluded.old_total_occurrences,
               compared_at=excluded.compared_at
             """,
-            (new_documents, old_documents, new_phrases, old_phrases, compared_at),
+            (
+                new_documents, old_documents, new_phrases, old_phrases,
+                new_total_occurrences, old_total_occurrences, compared_at,
+            ),
         )
         connection.commit()
     except BaseException:
@@ -293,7 +361,8 @@ def write_csv_exports(output_path: Path, output: dict[str, Any]) -> tuple[Path, 
             handle,
             fieldnames=(
                 "rank", "display", "token_count", "direction", "delta_occurrences",
-                "old_occurrences", "new_occurrences",
+                "old_occurrences", "new_occurrences", "old_share", "new_share",
+                "share_ratio",
             ),
         )
         writer.writeheader()
@@ -302,10 +371,13 @@ def write_csv_exports(output_path: Path, output: dict[str, Any]) -> tuple[Path, 
                 "rank": item["rank"],
                 "display": item["display"],
                 "token_count": item["token_count"],
-                "direction": "increased" if item["delta_occurrences"] > 0 else "decreased",
+                "direction": "increased" if item["share_delta"] > 0 else "decreased",
                 "delta_occurrences": item["delta_occurrences"],
                 "old_occurrences": item["old_occurrences"],
                 "new_occurrences": item["new_occurrences"],
+                "old_share": item["old_share"],
+                "new_share": item["new_share"],
+                "share_ratio": item["share_ratio"],
             })
     for path, mode in ((old_raw_path, "raw"), (old_closed_path, "closed")):
         with path.open("w", encoding="utf-8-sig", newline="") as handle:
@@ -329,8 +401,8 @@ def main() -> int:
     args = parse_args()
     if args.difference_limit < 1:
         raise ValueError("--difference-limit must be at least 1")
-    new_documents, new_stats = load_corpus(args.new_db)
-    old_documents, old_stats = load_corpus(args.old_db)
+    new_documents, new_total_occurrences, new_stats = load_corpus(args.new_db)
+    old_documents, old_total_occurrences, old_stats = load_corpus(args.old_db)
     analyzer = JapaneseMarkdownAnalyzer()
     complete = {
         identity
@@ -346,6 +418,8 @@ def main() -> int:
             old_stats.get(identity),
             new_documents,
             old_documents,
+            new_total_occurrences,
+            old_total_occurrences,
             identity in complete,
             identity in new_closed or identity in old_closed,
         )
@@ -355,25 +429,21 @@ def main() -> int:
         (
             item for item in differences
             if item.complete and (item.phrase_key, item.token_count) in new_closed
-            and item.new_occurrences >= MIN_OCCURRENCES and item.delta_occurrences > 0
+            and item.new_occurrences >= MIN_OCCURRENCES and item.share_delta > 0
         ),
-        key=lambda item: (
-            -item.delta_occurrences, -item.new_occurrences, item.phrase_key, item.token_count
-        ),
+        key=increased_rank_key,
     )[:args.difference_limit]
     decreased = sorted(
         (
             item for item in differences
             if item.complete and (item.phrase_key, item.token_count) in old_closed
-            and item.old_occurrences >= MIN_OCCURRENCES and item.delta_occurrences < 0
+            and item.old_occurrences >= MIN_OCCURRENCES and item.share_delta < 0
         ),
-        key=lambda item: (
-            item.delta_occurrences, -item.old_occurrences, item.phrase_key, item.token_count
-        ),
+        key=decreased_rank_key,
     )[:args.difference_limit]
     largest_differences = sorted(
         (*increased, *decreased),
-        key=lambda item: (-abs(item.delta_occurrences), item.phrase_key, item.token_count),
+        key=overall_change_key,
     )[:100]
     persist(
         args.new_db,
@@ -381,6 +451,8 @@ def main() -> int:
         old_documents,
         len(new_stats),
         len(old_stats),
+        new_total_occurrences,
+        old_total_occurrences,
         increased,
         decreased,
     )
@@ -389,6 +461,8 @@ def main() -> int:
         "oldDocuments": old_documents,
         "newPhrases": len(new_stats),
         "oldPhrases": len(old_stats),
+        "newTotalOccurrences": new_total_occurrences,
+        "oldTotalOccurrences": old_total_occurrences,
         "newRankings": {
             mode: rank_corpus(new_stats, complete, new_closed, mode)
             for mode in ("raw", "complete", "closed")

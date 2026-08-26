@@ -17,6 +17,7 @@ from phrase_compare import (  # noqa: E402
     PhraseStat,
     closed_phrases,
     difference,
+    increased_rank_key,
     is_complete_expression,
     persist,
 )
@@ -54,6 +55,8 @@ class PhraseCompareTest(unittest.TestCase):
             PhraseStat("ではない", "ではない", 3, 50, 120),
             1_000,
             1_000,
+            10_000,
+            10_000,
             True,
             True,
         )
@@ -61,6 +64,81 @@ class PhraseCompareTest(unittest.TestCase):
         self.assertEqual(item.old_occurrences, 120)
         self.assertEqual(item.new_occurrences, 300)
         self.assertEqual(item.delta_occurrences, 180)
+        self.assertAlmostEqual(item.share_ratio or 0, 2.5)
+
+    def test_share_ratio_normalizes_by_the_whole_corpus(self) -> None:
+        unchanged = difference(
+            ("同じ割合", 2),
+            PhraseStat("同じ割合", "同じ割合", 2, 10, 200),
+            PhraseStat("同じ割合", "同じ割合", 2, 10, 100),
+            1_000,
+            1_000,
+            2_000_000,
+            1_000_000,
+            True,
+            True,
+        )
+
+        self.assertAlmostEqual(unchanged.new_share, unchanged.old_share)
+        self.assertAlmostEqual(unchanged.share_ratio or 0, 1.0)
+
+    def test_relative_growth_beats_a_larger_raw_increase(self) -> None:
+        small_base = difference(
+            ("小さい母数", 2),
+            PhraseStat("小さい母数", "小さい母数", 2, 10, 5_000),
+            PhraseStat("小さい母数", "小さい母数", 2, 10, 100),
+            1_000,
+            1_000,
+            1_000_000,
+            1_000_000,
+            True,
+            True,
+        )
+        large_base = difference(
+            ("大きい母数", 2),
+            PhraseStat("大きい母数", "大きい母数", 2, 10, 15_000),
+            PhraseStat("大きい母数", "大きい母数", 2, 10, 10_000),
+            1_000,
+            1_000,
+            1_000_000,
+            1_000_000,
+            True,
+            True,
+        )
+
+        ranked = sorted([large_base, small_base], key=increased_rank_key)
+        self.assertEqual(ranked[0].display, "小さい母数")
+        self.assertAlmostEqual(small_base.share_ratio or 0, 50.0)
+        self.assertAlmostEqual(large_base.share_ratio or 0, 1.5)
+
+    def test_zero_occurrence_is_treated_as_one_for_the_ratio(self) -> None:
+        appeared = difference(
+            ("新出表現", 2),
+            PhraseStat("新出表現", "新出表現", 2, 10, 100),
+            None,
+            1_000,
+            1_000,
+            1_000_000,
+            1_000_000,
+            True,
+            True,
+        )
+        disappeared = difference(
+            ("消えた表現", 2),
+            None,
+            PhraseStat("消えた表現", "消えた表現", 2, 10, 100),
+            1_000,
+            1_000,
+            1_000_000,
+            1_000_000,
+            True,
+            True,
+        )
+
+        self.assertEqual(appeared.old_occurrences, 0)
+        self.assertAlmostEqual(appeared.share_ratio or 0, 100.0)
+        self.assertEqual(disappeared.new_occurrences, 0)
+        self.assertAlmostEqual(disappeared.share_ratio or 0, 0.01)
 
     def test_persist_keeps_more_than_the_preview_limit(self) -> None:
         self.assertEqual(DEFAULT_DIFFERENCE_LIMIT, 10_000)
@@ -74,6 +152,10 @@ class PhraseCompareTest(unittest.TestCase):
                 new_occurrences=500 + rank,
                 old_occurrences=rank,
                 delta_occurrences=500,
+                new_share=0.01,
+                old_share=0.001,
+                share_ratio=10.0,
+                share_delta=0.009,
                 new_rate=0.1,
                 old_rate=0.01,
                 delta_points=9.0,
@@ -86,7 +168,10 @@ class PhraseCompareTest(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "comparison.sqlite"
-            persist(database, 1_000, 1_000, 500, 500, rows, rows)
+            persist(
+                database, 1_000, 1_000, 500, 500,
+                50_000, 40_000, rows, rows,
+            )
             connection = sqlite3.connect(database)
             try:
                 counts = dict(connection.execute(

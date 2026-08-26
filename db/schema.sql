@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS phrase_analysis_meta (
   documents_analyzed INTEGER NOT NULL,
   candidate_phrases INTEGER NOT NULL,
   stored_phrases INTEGER NOT NULL,
+  total_occurrences INTEGER NOT NULL DEFAULT 0,
   analyzed_at TEXT NOT NULL
 );
 
@@ -154,6 +155,10 @@ CREATE TABLE IF NOT EXISTS phrase_differences (
   new_occurrences INTEGER NOT NULL DEFAULT 0,
   old_occurrences INTEGER NOT NULL DEFAULT 0,
   delta_occurrences INTEGER NOT NULL DEFAULT 0,
+  new_share REAL NOT NULL DEFAULT 0,
+  old_share REAL NOT NULL DEFAULT 0,
+  share_ratio REAL,
+  share_delta REAL NOT NULL DEFAULT 0,
   new_rate REAL NOT NULL,
   old_rate REAL NOT NULL,
   delta_points REAL NOT NULL,
@@ -171,6 +176,8 @@ CREATE TABLE IF NOT EXISTS phrase_comparison_meta (
   old_documents INTEGER NOT NULL,
   new_phrases INTEGER NOT NULL,
   old_phrases INTEGER NOT NULL,
+  new_total_occurrences INTEGER NOT NULL DEFAULT 0,
+  old_total_occurrences INTEGER NOT NULL DEFAULT 0,
   compared_at TEXT NOT NULL
 );
 

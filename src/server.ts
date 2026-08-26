@@ -283,6 +283,10 @@ app.get("/api/phrase-differences", (c) => {
       pd.new_occurrences AS newOccurrences,
       pd.old_occurrences AS oldOccurrences,
       pd.delta_occurrences AS deltaOccurrences,
+      pd.new_share AS newShare,
+      pd.old_share AS oldShare,
+      pd.share_ratio AS shareRatio,
+      pd.share_delta AS shareDelta,
       p.id AS phraseId
     FROM phrase_differences pd
     LEFT JOIN phrases p
