@@ -15,6 +15,7 @@
     "collect:direct": "uv run python worker/direct_collector.py",
     "collect:phrases": "uv run python worker/phrase_collector.py",
     "collect:ginza": "uv run python worker/ginza_collector.py",
+    "compare:ginza": "uv run python worker/ginza_compare.py",
     "compare:phrases": "uv run python worker/phrase_compare.py",
     "analyze:demo": "uv run python worker/analyzer.py"
   },

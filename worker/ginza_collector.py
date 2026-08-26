@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import hashlib
 import json
 import re
 import resource
@@ -22,10 +23,9 @@ from phrase_collector import cache_path, corpus_rows
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CACHE_ROOT = PROJECT_ROOT / ".cache" / "ginza"
-AGGREGATE_DB = CACHE_ROOT / "aggregate.sqlite"
 MODEL_NAME = "ja_ginza"
 CACHE_VERSION = 1
-DOCUMENT_BATCH_SIZE = 5
+DOCUMENT_BATCH_SIZE = 1
 PIPE_BATCH_SIZE = 1
 MAX_GINZA_BYTES = 4_000
 DEFAULT_MAX_RSS_MB = 950
@@ -62,6 +62,12 @@ def parse_args() -> argparse.Namespace:
 def analysis_cache_path(row: dict[str, Any]) -> Path:
     content_hash = str(row["content_hash"])
     return CACHE_ROOT / f"{int(row['document_id'])}-{content_hash[:16]}-v{CACHE_VERSION}.json"
+
+
+def aggregate_path(database: Path, since: str) -> Path:
+    identity = hashlib.sha256(str(database.resolve()).encode("utf-8")).hexdigest()[:10]
+    safe_since = since.replace("/", "-")
+    return CACHE_ROOT / f"aggregate-{database.stem}-{safe_since}-{identity}.sqlite"
 
 
 def normalize_display(value: str) -> str:
@@ -277,8 +283,9 @@ def ensure_analysis_cache(
             "blocks": blocks,
             "peakRssMb": peak_rss_mb(),
         }
-        log("info", "GiNZA batch analyzed", **progress)
-        print(json.dumps(progress, ensure_ascii=False), flush=True)
+        if batch_number == 1 or completed == len(missing) or completed % 25 == 0:
+            log("info", "GiNZA batch analyzed", **progress)
+            print(json.dumps(progress, ensure_ascii=False), flush=True)
         if progress["peakRssMb"] > max_rss_mb:
             raise MemoryError(
                 f"GiNZA peak RSS {progress['peakRssMb']}MB exceeded limit {max_rss_mb}MB"
@@ -288,12 +295,13 @@ def ensure_analysis_cache(
 def aggregate(
     rows: list[dict[str, Any]],
     stored_phrases: int,
-) -> tuple[int, list[tuple[str, int, int, int]]]:
+    aggregate_db: Path,
+) -> tuple[int, int, list[tuple[str, int, int, int]]]:
     repository_ids = [int(row["repository_id"]) for row in rows]
     if len(repository_ids) != len(set(repository_ids)):
         raise RuntimeError("GiNZA corpus must contain at most one document per repository")
     CACHE_ROOT.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(AGGREGATE_DB)
+    connection = sqlite3.connect(aggregate_db)
     try:
         connection.execute("PRAGMA journal_mode = OFF")
         connection.execute("PRAGMA synchronous = OFF")
@@ -329,6 +337,9 @@ def aggregate(
                 connection.commit()
         connection.commit()
         candidate_count = int(connection.execute("SELECT COUNT(*) FROM stats").fetchone()[0])
+        total_occurrences = int(
+            connection.execute("SELECT COALESCE(SUM(occurrences), 0) FROM stats").fetchone()[0]
+        )
         ranked = [
             (str(key), int(token_count), int(occurrences), int(repositories))
             for key, token_count, occurrences, repositories in connection.execute(
@@ -341,7 +352,7 @@ def aggregate(
                 (stored_phrases,),
             )
         ]
-        return candidate_count, ranked
+        return candidate_count, total_occurrences, ranked
     finally:
         connection.close()
 
@@ -379,11 +390,21 @@ def persist_results(
     since: str,
     analyzed_documents: int,
     candidate_count: int,
+    total_occurrences: int,
     displays: dict[tuple[str, int], Counter[str]],
     contexts: dict[tuple[str, int], list[tuple[int, str, int, int]]],
     ranked: list[tuple[str, int, int, int]],
 ) -> None:
     analyzed_at = now_tokyo()
+    meta_columns = {
+        str(row[1]) for row in connection.execute("PRAGMA table_info(ginza_analysis_meta)")
+    }
+    if "total_occurrences" not in meta_columns:
+        connection.execute(
+            "ALTER TABLE ginza_analysis_meta "
+            "ADD COLUMN total_occurrences INTEGER NOT NULL DEFAULT 0"
+        )
+        connection.commit()
     connection.execute("BEGIN IMMEDIATE")
     try:
         connection.execute("DELETE FROM ginza_phrase_contexts")
@@ -423,14 +444,15 @@ def persist_results(
             """
             INSERT INTO ginza_analysis_meta(
               id, since, model, documents_analyzed, candidate_phrases,
-              stored_phrases, analyzed_at
-            ) VALUES (1, ?, ?, ?, ?, ?, ?)
+              stored_phrases, total_occurrences, analyzed_at
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               since=excluded.since,
               model=excluded.model,
               documents_analyzed=excluded.documents_analyzed,
               candidate_phrases=excluded.candidate_phrases,
               stored_phrases=excluded.stored_phrases,
+              total_occurrences=excluded.total_occurrences,
               analyzed_at=excluded.analyzed_at
             """,
             (
@@ -439,6 +461,7 @@ def persist_results(
                 analyzed_documents,
                 candidate_count,
                 len(ranked),
+                total_occurrences,
                 analyzed_at,
             ),
         )
@@ -480,7 +503,11 @@ def main() -> int:
             rows = [row for row in rows if cache_path(row).exists()]
         analyzer = JapaneseMarkdownAnalyzer()
         ensure_analysis_cache(rows, analyzer, args.processes, args.max_rss_mb)
-        candidate_count, ranked = aggregate(rows, args.stored_phrases)
+        candidate_count, total_occurrences, ranked = aggregate(
+            rows,
+            args.stored_phrases,
+            aggregate_path(args.db, args.since),
+        )
         if peak_rss_mb() > args.max_rss_mb:
             raise MemoryError(
                 f"GiNZA peak RSS {peak_rss_mb()}MB exceeded limit {args.max_rss_mb}MB"
@@ -492,6 +519,7 @@ def main() -> int:
             args.since,
             len(rows),
             candidate_count,
+            total_occurrences,
             displays,
             contexts,
             ranked,
@@ -503,6 +531,7 @@ def main() -> int:
             "documentsSkipped": len(unavailable),
             "candidatePhrases": candidate_count,
             "storedPhrases": len(ranked),
+            "totalOccurrences": total_occurrences,
             "peakRssMb": peak_rss_mb(),
         }
         log("info", "GiNZA analysis completed", **summary)

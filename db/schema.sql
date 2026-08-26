@@ -140,7 +140,39 @@ CREATE TABLE IF NOT EXISTS ginza_analysis_meta (
   documents_analyzed INTEGER NOT NULL,
   candidate_phrases INTEGER NOT NULL,
   stored_phrases INTEGER NOT NULL,
+  total_occurrences INTEGER NOT NULL DEFAULT 0,
   analyzed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ginza_phrase_differences (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  direction TEXT NOT NULL,
+  rank INTEGER NOT NULL,
+  phrase_key TEXT NOT NULL,
+  display TEXT NOT NULL,
+  token_count INTEGER NOT NULL,
+  new_repositories INTEGER NOT NULL,
+  old_repositories INTEGER NOT NULL,
+  new_occurrences INTEGER NOT NULL DEFAULT 0,
+  old_occurrences INTEGER NOT NULL DEFAULT 0,
+  delta_occurrences INTEGER NOT NULL DEFAULT 0,
+  new_share REAL NOT NULL DEFAULT 0,
+  old_share REAL NOT NULL DEFAULT 0,
+  share_ratio REAL,
+  share_delta REAL NOT NULL DEFAULT 0,
+  compared_at TEXT NOT NULL,
+  UNIQUE(direction, rank)
+);
+
+CREATE TABLE IF NOT EXISTS ginza_phrase_comparison_meta (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  new_documents INTEGER NOT NULL,
+  old_documents INTEGER NOT NULL,
+  new_phrases INTEGER NOT NULL,
+  old_phrases INTEGER NOT NULL,
+  new_total_occurrences INTEGER NOT NULL,
+  old_total_occurrences INTEGER NOT NULL,
+  compared_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS phrase_differences (
@@ -245,6 +277,8 @@ CREATE INDEX IF NOT EXISTS idx_phrase_contexts_phrase ON phrase_contexts(phrase_
 CREATE INDEX IF NOT EXISTS idx_ginza_phrases_ranking
   ON ginza_phrases(repositories DESC, occurrences DESC);
 CREATE INDEX IF NOT EXISTS idx_ginza_phrase_contexts_phrase ON ginza_phrase_contexts(phrase_id);
+CREATE INDEX IF NOT EXISTS idx_ginza_phrase_differences_direction
+  ON ginza_phrase_differences(direction, rank);
 CREATE INDEX IF NOT EXISTS idx_phrase_differences_direction ON phrase_differences(direction, rank);
 CREATE INDEX IF NOT EXISTS idx_crawl_runs_started ON crawl_runs(started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_direct_candidates_status ON direct_candidates(since, status);

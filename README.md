@@ -111,7 +111,7 @@ documents    = repositories                   # 出現した文書数＝リポ�
 
 メモリ保護のため、4,000バイト単位・単一プロセスでのみ実行し、ピークRSSが `--max-rss-mb`（既定950MB）を超えたバッチで停止します。文書ごとの解析結果は `.cache/ginza/` にJSONで残るので、中断しても完了済み文書から再開します。GitHubへの再アクセスはありません。
 
-## 年代比較（連続表現）
+## 年代比較（連続表現 / GiNZA文節）
 
 新旧2つのDBの `phrases` を突き合わせます。順位はコーパス内の構成比の倍率で決めます。生の出現回数差は補助情報として保存するだけです。
 
@@ -127,7 +127,7 @@ documents    = repositories                   # 出現した文書数＝リポ�
 
 `max(occurrences, 1)` により、片方が0回でも倍率を計算できます。コーパス総量が同じなら 100→5,000回は50倍、10,000→15,000回は1.5倍で、前者が上位に来ます。
 
-ランキングに載る条件：
+Sudachi連続表現がランキングに載る条件：
 
 ```
 共通       : complete かつ 該当年代側で closed
@@ -148,6 +148,8 @@ complete   : 末尾が助詞なら不採用（「として」「について」�
 ```math
 \mathrm{occ}(L) \ge 0.9 \times \mathrm{occ}(S)
 ```
+
+GiNZA側は係り受け解析済みの文節そのものを比較するため、`complete` / `closed` 判定は適用しません。該当年代で20回以上出現した文節を、同じ構成比倍率で順位付けします。
 
 `phrase_differences` には出現率ベースの補助列（`new_rate` = 出現リポジトリ数／文書数、`old_rate`、`delta_points`、`lift`、`z_score`）も残りますが、順位付けにもUI表示にも使っていません。
 
@@ -209,11 +211,18 @@ bun run collect:direct --target-repos 10000 --repository-target 8873 \
 bun run collect:phrases --since 2022-01-01 --db data/lexicon-2022-2023.sqlite \
   --repository-limit 8873 --code-limit 1127 --stored-phrases 50000
 
+# GiNZA文節も旧年代の別DBへ保存
+bun run collect:ginza --since 2022-01-01 --db data/lexicon-2022-2023.sqlite \
+  --repository-limit 8873 --code-limit 1127 \
+  --stored-phrases 50000 --processes 1
+
 bun run compare:phrases \
+  --new-db data/lexicon.sqlite --old-db data/lexicon-2022-2023.sqlite
+bun run compare:ginza \
   --new-db data/lexicon.sqlite --old-db data/lexicon-2022-2023.sqlite
 ```
 
-比較結果は `--new-db` 側の `phrase_differences` / `phrase_comparison_meta` に入り、`.cache/phrase-comparison.json` と3本のCSV（差分上位100件、旧年代の生ランキング100件、旧年代のclosedランキング100件）も書き出します。
+Sudachiの比較結果は `--new-db` 側の `phrase_differences` / `phrase_comparison_meta`、GiNZAの比較結果は独立した `ginza_phrase_differences` / `ginza_phrase_comparison_meta` に入ります。どちらを再計算しても、もう一方のランキングや差分は削除しません。画面の年代比較では「連続表現」と「文節」を切り替えて確認できます。
 
 ### 小規模収集（リポジトリ単位）
 

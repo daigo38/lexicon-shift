@@ -68,8 +68,20 @@ app.get("/api/summary", (c) => {
       COALESCE((SELECT COUNT(*) FROM phrase_differences WHERE direction = 'increased'), 0) AS increased,
       COALESCE((SELECT COUNT(*) FROM phrase_differences WHERE direction = 'decreased'), 0) AS decreased
   `).get();
+  const ginzaDifferences = db.query(`
+    SELECT
+      COALESCE((SELECT old_documents FROM ginza_phrase_comparison_meta WHERE id = 1), 0) AS oldDocuments,
+      COALESCE((SELECT new_documents FROM ginza_phrase_comparison_meta WHERE id = 1), 0) AS newDocuments,
+      COALESCE((SELECT COUNT(*) FROM ginza_phrase_differences WHERE direction = 'increased'), 0) AS increased,
+      COALESCE((SELECT COUNT(*) FROM ginza_phrase_differences WHERE direction = 'decreased'), 0) AS decreased
+  `).get();
   const lastRun = db.query("SELECT * FROM crawl_runs ORDER BY id DESC LIMIT 1").get();
-  return c.json({ totals, analyses: { phrases, ginza, differences }, lastRun, job: getJobState() });
+  return c.json({
+    totals,
+    analyses: { phrases, ginza, differences, ginzaDifferences },
+    lastRun,
+    job: getJobState(),
+  });
 });
 
 app.get("/api/terms", (c) => {
@@ -271,10 +283,18 @@ app.get("/api/ginza-phrases/:id", (c) => {
 });
 
 app.get("/api/phrase-differences", (c) => {
+  const unit = c.req.query("unit") === "ginza" ? "ginza" : "phrases";
   const direction = c.req.query("direction") === "decreased" ? "decreased" : "increased";
   const query = c.req.query("q")?.trim() ?? "";
   const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 100), 1), 500);
   const offset = Math.max(Number(c.req.query("offset") ?? 0), 0);
+  const differenceTable = unit === "ginza"
+    ? "ginza_phrase_differences"
+    : "phrase_differences";
+  const phraseTable = unit === "ginza" ? "ginza_phrases" : "phrases";
+  const metaTable = unit === "ginza"
+    ? "ginza_phrase_comparison_meta"
+    : "phrase_comparison_meta";
   const rows = db.query(`
     SELECT
       pd.rank,
@@ -288,8 +308,8 @@ app.get("/api/phrase-differences", (c) => {
       pd.share_ratio AS shareRatio,
       pd.share_delta AS shareDelta,
       p.id AS phraseId
-    FROM phrase_differences pd
-    LEFT JOIN phrases p
+    FROM ${differenceTable} pd
+    LEFT JOIN ${phraseTable} p
       ON p.phrase_key = pd.phrase_key AND p.token_count = pd.token_count
     WHERE pd.direction = $direction
       AND ($query = '' OR pd.phrase_key LIKE $like OR pd.display LIKE $like)
@@ -298,12 +318,12 @@ app.get("/api/phrase-differences", (c) => {
   `).all({ $direction: direction, $query: query, $like: `%${query}%`, $limit: limit, $offset: offset });
   const count = db.query(`
     SELECT COUNT(*) AS total
-    FROM phrase_differences
+    FROM ${differenceTable}
     WHERE direction = $direction
       AND ($query = '' OR phrase_key LIKE $like OR display LIKE $like)
   `).get({ $direction: direction, $query: query, $like: `%${query}%` }) as { total: number };
-  const meta = db.query("SELECT * FROM phrase_comparison_meta WHERE id = 1").get();
-  return c.json({ rows, direction, query, limit, offset, total: count.total, meta });
+  const meta = db.query(`SELECT * FROM ${metaTable} WHERE id = 1`).get();
+  return c.json({ rows, unit, direction, query, limit, offset, total: count.total, meta });
 });
 
 app.get("/api/repositories", (c) => {
